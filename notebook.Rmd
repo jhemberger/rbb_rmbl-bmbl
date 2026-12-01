@@ -1,0 +1,1433 @@
+---
+title: "RMBL BMBL: exploring the indirect consequences of a warming climate on bumble bees"
+subtitle: "Data cleaning and analysis notebook"
+date: "`r format(Sys.time(), '%B %d, %Y')`"
+output: html_notebook
+---
+
+**Name:** Jeremy Hemberger
+**Email:** j.hemberger.wisc@gmail.com
+**Institution:** University of California Davis | Department of Entomology and Nematology
+
+# Goals and Milestones
+
+# Notes
+## March 22, 2024
+Notes from Paul on RMBL bumble bee floral buffet data
+
+*(1a) What do bee eat?* First, we need to know what the bees eat, right? I have attached one attempt at this here. For each species we have a few “floral resource” lists. One is for the entire species (all castes included), and the others floral resource lists include what we called “cumulative caste” list. So, for queens, they only get species that queens visit. For workers, the list is what queens visit and what workers visit, since the workers are the product of the queens hard work. And then for males, it is queens, workers, and males. I included all these things here even thought I think we will use either the full species list, or just the worker list (as described).
+
+*(1b) What do bees “prefer” to eat.* I have also included a column for each species preference for a given resource. We can use this to weight their “floral resource buffets” from the long-term dataset. As we discussed briefly, Jane and I decided to weight the counts of flowers in our recent JAE paper based on a bees “preference” for this resource. In brief, we calculate this by dividing the number of visits to each flowering plant species by the most visited species. So, for the top dog, let’s 900 visits, that would be 900/900 = 1. For the next most visited species, let’s say we see 500 visits, so its preference for this resource would be 700/900 = 0.77. Why does this matter? When we consider resource availability, we can weight the counts of flowers by their preference. The abundance of their favorite food = the abundance of their favorite food; but for the others, it gets scaled by their preference (so 100 flowers x 0.77 = 77 flowers). This is particularly useful for species that are visited not that much, but might have super high abundance on the landscape (i.e., they get down weighted a lot).
+
+*(2) Calculating the floral resource buffet for each bee species over the long-term?* I believe the next step is this: For each species, we want to know the count of flowers from its resource list in each year (probably raw counts and weighted counts). I have attached here the resulting .csv file which has all of this information with the datasets I had sitting on my computer (1974–2019 flowering phenology data plus the bee data through 8 years…year 9 will be available for use soon).
+
+*(3) Climate variables for RMBL.* There are many we can derive. Relevant ones include: snowmelt, summer high temperature, palmer drought index, etc, etc. Things to consider: how do we want to calculate summer temperature? And also precipitation…mainly, over what time period? Jeremy, your thoughts on this would be useful. For this project, my feeling is that we can use something that captures the “year effect”…unlike what Jane and I did whereby we wanted hypothesized climate variables that would directly effect/predict the abundance of a specific caste. Attached is snow melt date to get us started. Other climate data are available here on the Open Science Framework (via Inouye Group): https://osf.io/8ezka/
+
+**GBIF Citation:** GBIF.org (22 March 2024) GBIF Occurrence Download  https://doi.org/10.15468/dl.h6vuj8
+
+
+* GBIF download contains way more species than the RMBL plant data (I think due to non-matching species/usage keys in the name backbone checklist). Need to check this. Issue with this is Salix spp. Downloading the entire genus of records from GBIF as a result. 
+
+* Likely *Salix wolfii*, so filtered data set to only include that species of Salix.
+
+## May 2, 2024
+Clear changes in buffet CTI among the bumble bee species, but these changes are not related to any population variable for the bumble bee species, even when replicating across sites. 
+
+## July 12, 2024
+Re-doing the GBIF data grab including plant species that were in a new data set provided by Paul. Original plant data contained 96 species, data from Jane/Paul's paper contains 126. Then, will calculate CTI per site per year and relate this to bumble bee abundance per site per year. Still missing species STI - these must not have records on GBIF inside the NW forested mountains? Seems unlikely...
+
+## July 15, 2024
+To do: 
+- [x] Update CTI models to include temperature as a predictor (probably fit separate models for 3, 10, 30 year anomalies for RMBL).
+- [ ] Add additional figure that is CTI as a function of snow melt date
+- [x] Fit models for CTI x bumble bee abundance per species: perhaps a quadratic polynomial? First filter down to just workers or workers + males
+- [ ] Sketch out any subsequent analysis needed
+- [ ] Outline introduction/main thrust of the paper
+
+```{r}
+temp.anoms.df %>%
+  # filter(year >= 2015) %>%
+  ggplot() +
+  geom_point(mapping = aes(x = year,
+                            y = lag30),
+              alpha = 0.25,
+              color = "black") +
+  geom_smooth(mapping = aes(x = year,
+                            y = lag30),
+              fill = "black",
+              color = "black") +
+  theme_minimal()
+
+anom.plot.gg <- rmbl.anoms.df %>%
+  # mutate(facet = "facet") %>%
+  ggplot() +
+  geom_point(mapping = aes(x = year,
+                           y = anom),
+             alpha = 0.5,
+             size = 3,
+             color = "black") +
+  geom_smooth(mapping = aes(x = year,
+                            y = anom),
+              color = "black",
+              method = "gam",
+              formula = y ~ s(x, bs = "tp", k = 4)) +
+  ylab("Temperature anomaly (°C)") +
+  xlab("Year") +
+  # facet_wrap(~facet) +
+  theme_rmbl() +
+  theme(legend.position = "none")
+
+anom.plot.gg
+
+ggsave("./model_plots/temp_anom_trend.pdf",
+       anom.plot.gg,
+       device = cairo_pdf,
+       height = 2.75,
+       width = 3)
+
+temp.m1 <- gam(anom ~ s(year, bs = "tp", k = 4),
+               method = "REML",
+               data = rmbl.anoms.df)
+
+summary(temp.m1)
+acf(resid(temp.m1))
+plot_model(temp.m1, type = "pred", terms = "year", show.data = T)
+```
+
+## August 14, 2024
+I have some questions about the datasets that I am using for calculating the plant buffet CTI. Currently, the long-term model that I am building is using floral survey data (separate from the bombus work). However, there's another site-specific dataset that I am using that I think is plants bumble bees are observed to visit (and from which I think the flower weights are calculated?). Using those to model the "optima" for bumble bee plant buffets tends to produce numbers that don't always align with what the long-term dataset shows for CTI values (either too low or high). 
+
+Possible solutions:
+1. Filter long-term dataset to only include plants in the site-level flower data that is tied to bumble bee abundance.
+2. Do nothing (pending assessment/info from Paul on what datasets are subsets of which)
+
+Something else that needs to happen: need to re-calculate the temperature anomalies for RMBL so that the include up to 2023. Currently, they stop at 2018 which is causing a loss of data for the model of CTI as a function of temp.
+
+
+## September 5, 2024
+Datasets: 
+1. `flw.data.bbnh.csv` Site-level data: 2015-2023
+2. `bee.flwr.buffet.longterm.rmbl.20240304.csv` RMBL-level data: 1974-2019
+
+Potential solutions: 
+Standardize to flowers per square meter vs. raw abundance of flowers?
+
+Long term flower data is right in the center of the 6 sites. There is some phenological difference between the sites
+
+color code by site/year for optima plots
+
+use long-term plant CTI data to map against abundance
+
+Need full over-lap of long-term and bumble bee data
+
+Bee abundance threshold to drop years where we see fewer than 2-3 bees
+
+## September 24, 2024
+Have updated the analyses per 9/5 notes using long-term plant CTI trends to map against the bumble bee abundance to identify optimal plant buffet CTIs for each bumble bee species. 
+
+I approach the optima modeling two ways: using GLMMs and GAMs. It looks like the GAMs fit the data substantially better than GLMMs, and could use a single model framework for each species. However, I did have to model each species independently - I was having issues using a GI/I GAM framework where the model wanted to keep estimating outside of the range of certain species plant CTI values (it basically fit across the global range of values, versus the group-specific ranges) and this caused issues in interpreting the results and getting meaningful estimates of the species' optima. 
+
+Could the optima be: 
+1. just years where certain preferred plant species do well because of abiotic conditions? YES - this is the whole premise! It may not be temperature per say, but it could be water availability due to snow/snowmelt date. 
+
+Next steps: 
+- [ ] Jackknife analysis to determine which plant species are driving the CTI trends
+- [ ] 
+
+```{r}
+tmax.deriv.df
+
+test.m1 <- glm(estimate ~ species,
+               data = tmax.deriv.df %>%
+                 filter(year >= 2015),
+               family = Gamma(link = "log"),
+               na.action = na.omit)
+
+summary(test.m1)
+check_model(test.m1)
+car::Anova(test.m1, type = 3)
+pairs(emmeans::emmeans(test.m1, ~ species, adjust = "sidak", type = "response"))
+
+plot_model(test.m1, type = "pred", terms = c("species"))
+```
+
+```{r}
+tmax.m2.1 <- gamm(cti_abun_wt ~  
+                    s(year,
+                      bs = "tp",
+                      k = 5,
+                      m = 2) +
+                    s(year, 
+                      bs = "tp",
+                      by = species,
+                      k = 8,
+                      m = 1) +
+                    s(anom,
+                      # bs = "tp",
+                      # by = species,
+                      k = 5) +
+                    s(snowmelt.doy,
+                      k = 5) +
+                    s(species,
+                      bs = "re",
+                      k = 12),
+                  method = "REML",
+                  correlation = corAR1(),
+                na.action = na.omit,
+                # family = Gamma(link = "log"),
+                data = cti.abun.df %>%
+                  # filter(year != 1974) %>%
+                  # filter(species != "insularis") %>%
+                  filter(model == "tmax") %>%
+                  mutate(species = factor(species, ordered = FALSE)) %>%
+                  left_join(rmbl.anoms.df,
+                            by = "year") %>%
+                  left_join(snow.df,
+                            by = "year"))
+
+
+predict.df <- cti.abun.df %>%
+  # filter(year != 1974) %>%
+  # filter(species != "insularis") %>%
+  filter(model == "tmax") %>%
+  mutate(species = factor(species, ordered = FALSE)) %>%
+  left_join(rmbl.anoms.df,
+            by = "year") %>%
+  left_join(snow.df,
+            by = "year")
+
+predicts.df <- as_tibble(predict(tmax.m2.1$gam, 
+                       newdata = predict.df, 
+                       type = "response", 
+                       se.fit = TRUE)) %>%
+  bind_cols(predict.df)
+
+predicts.df %>%
+  filter(!is.na(species)) %>%
+  ggplot() +
+  # geom_ribbon(mapping = aes(x = year,
+  #                           ymin = fit - se.fit,
+  #                           ymax = fit + se.fit,
+  #                           group = species),
+  #             fill = "black",
+  #             alpha = 0.2) +
+  geom_point(mapping = aes(x = year,
+                           y = fit),
+             color = "black",
+             alpha = 0.2,
+             size = 3) +
+  geom_smooth(mapping = aes(x = year,
+                            y = fit,
+                            group = species),
+              color = "black",
+              size = 1.25,
+              method = "gam") +
+  facet_wrap(~ species, scales = "free_y") +
+  theme_minimal()
+
+predicts.df %>%
+  filter(!is.na(species)) %>%
+  ggplot() +
+  # geom_ribbon(mapping = aes(x = snowmelt.doy,
+  #                           ymin = fit - se.fit,
+  #                           ymax = fit + se.fit,
+  #                           group = species),
+  #             fill = "black",
+  #             alpha = 0.2) +
+  geom_point(mapping = aes(x = snowmelt.doy,
+                           y = fit,
+                          group = species),
+             color = "black",
+             alpha = 0.2,
+             size = 3) +
+  geom_smooth(mapping = aes(x = snowmelt.doy,
+                            y = fit,
+                            group = species),
+              color = "black",
+              size = 1.25,
+              method = "gam") +
+  facet_wrap(~ species, scales = "free_y") +
+  theme_minimal()
+
+
+summary(tmax.m2.1$gam)
+plot(tmax.m2.1$gam)
+gam.check(tmax.m2.1$gam)
+# check_model(tmin.m2$gam)
+acf(resid(tmax.m2.1$gam))
+acf(resid(tmax.m2.1$lme, type = "normalized"))
+
+plot_model(tmax.m2.1$gam, 
+           type = "pred", 
+           terms = "snowmelt.doy",
+           show.data = F)
+plot_model(tmax.m2.1$gam, 
+           type = "pred", 
+           terms = c("anom", "snowmelt.doy"),
+           show.data = F)
+plot_model(tmax.m2.1$gam, 
+           type = "pred", 
+           terms = c("year", "species", "anom[mean]", "snowmelt.doy[120, 140, 160]"), 
+           show.data = T)
+plot_model(tmax.m2.1$gam, 
+           type = "pred", 
+           terms = c("year", "anom[mean]", "snowmelt.doy[120, 140, 160]"), 
+           show.data = F)
+
+tmax.gam.plot
+tmax.gam.spp.plot
+
+tmax.gam.plot.df <- tibble(ggplot_build(tmax.gam.plot)$plot$data) 
+tmax.gam.spp.plot.df <- tibble(ggplot_build(tmax.gam.spp.plot)$plot$data)
+```
+
+```{r}
+snow.m1 <- gam(snowmelt.doy ~ s(anom, bs = "tp", k = 4),
+               data = rmbl.anoms.df %>%
+                 left_join(snow.df, by = "year"),
+               method = "REML",
+               family = nb())
+
+summary(snow.m1)
+
+plot_model(snow.m1, type = "pred", vars = "anom", show.data = T)
+
+rmbl.anoms.df %>%
+  ggplot() +
+  geom_point(mapping = aes(x = year,
+                            y = anom)) +
+  geom_smooth(mapping = aes(x = year,
+                            y = anom),
+              color = "black",
+              method = "gam") +
+  # geom_smooth(mapping = aes(x = year,
+  #                           y = lag3)) +
+  geom_point(mapping = aes(x = year,
+                            y = lag3),
+             color = "tomato") +
+  geom_smooth(mapping = aes(x = year,
+                            y = lag3),
+              color = "tomato",
+              method = "gam")
+
+rmbl.anoms.df %>%
+  ggplot() +
+  geom_point(mapping = aes(x = year,
+                            y = anom)) +
+  geom_smooth(mapping = aes(x = year,
+                            y = anom),
+              color = "black",
+              method = "gam") +
+  # geom_smooth(mapping = aes(x = year,
+  #                           y = lag3)) +
+  geom_point(mapping = aes(x = year,
+                            y = lag3),
+             color = "tomato") +
+  geom_smooth(mapping = aes(x = year,
+                            y = lag3),
+              color = "tomato",
+              method = "gam")
+
+rmbl.anoms.df %>%
+  left_join(snow.df,
+            by = "year") %>%
+  ggplot() +
+  geom_point(mapping = aes(x = anom,
+                            y = snowmelt.doy)) +
+  geom_smooth(mapping = aes(x = anom,
+                            y = snowmelt.doy),
+              method = "glm",
+              color = "orange",
+              fill = "orange") +
+  theme_heatwave()
+
+snow.anom.m1 <- glm(snowmelt.doy ~ anom,
+                    data = rmbl.anoms.df %>%
+                      left_join(snow.df,
+                                by = "year"))
+summary(snow.anom.m1)
+check_model(snow.anom.m1)
+plot_model(snow.anom.m1, type = "pred", terms = "anom")
+```
+
+## April 28, 2025
+Adding jackknife analysis for the plant CTI to see, for each bumble bee species, which plants are contributing most to the observed change in CTI.
+
+Flower surveys yield ~220 unique species of flowers. GBIF database only has records for ~102 of those in the region of interest (North America, NW Forested Mountain ecoregion).
+
+I think we want to re-model the global using the 3-year moving average  - smooths out the effect of the leveraged high values early in the time series, BUT is not significant (but trends in the way we expect). Other moving averages similar (2, 5 year).
+
+```{r}
+
+as_tibble(predict_response(tmax.m2,
+                           terms = c("species",
+                                     "year[all]",
+                                     "lag3[mean]"))) %>%
+  mutate(year = as.numeric(as.character(group))) %>%
+  rename(bombus_species = x) %>%
+  group_by(bombus_species) %>%
+  arrange(year, .by_group = TRUE) %>%
+  mutate(jack_first_cti = first(predicted),
+         jack_last_cti = last(predicted),
+         jack_delta_cti = jack_last_cti - jack_first_cti) %>%
+  left_join(tmax.gam.spp.plot.df %>%
+              rename(year = x, bombus_species = group_col) %>%
+              group_by(bombus_species) %>%
+              arrange(year, .by_group = TRUE) %>%
+              mutate(global_first_cti = first(predicted),
+                     global_last_cti = last(predicted),
+                     global_delta_cti = global_last_cti - global_first_cti) %>%
+              select(bombus_species, year, global_delta_cti),
+            by = c("year" = "year",
+                   "bombus_species" = "bombus_species")) %>%
+   mutate(percent_diff = (jack_delta_cti - global_delta_cti) / abs(global_delta_cti),
+           abs_diff = global_delta_cti - jack_delta_cti)
+
+test2 %>%
+  mutate(year = as.numeric(as.character(group))) %>%
+  rename(bombus_species = x) %>%
+  ggplot(mapping = aes(x = year,
+                       y = predicted,
+                       # color = x,
+                       fill = bombus_species)) +
+  geom_ribbon(outline.type = ,
+              mapping = aes(ymin = conf.low,
+                            ymax = conf.high),
+              alpha = 0.1) +
+  geom_line(mapping = aes(color = bombus_species),
+            size = 1)
+```
+
+### By-caste bee associated plants
+```{r}
+bycaste.plants.list <- bee.data %>%
+  mutate(plant.species = str_replace(plant.species, pattern = "[:punct:]", replace = " ")) %>%
+  group_by(species, caste) %>%
+  distinct(plant.species) %>%
+  group_by(caste)
+
+bycaste.plants.list <- bycaste.plants.list %>%
+  group_split() %>%
+  purrr::set_names(interaction(group_keys(bycaste.plants.list)))
+
+# Code to filter plants by caste (cti precursor tibble)
+# queens
+cti.tmax.tq.df <- bmbl.plant.df %>%
+  # filter(flw_metric == "species.visit.list") %>%
+  left_join(sti.tmax.df %>%
+              dplyr::select(-n_records),
+            by = c("plant_species" = "species")) %>%
+  filter(!is.na(sti)) %>%
+  filter(plant_species %in% bycaste.plants.list$q$plant.species) %>%
+  mutate(caste = "queens")
+
+# workers
+cti.tmax.tw.df <- bmbl.plant.df %>%
+  # filter(flw_metric == "species.visit.list") %>%
+  left_join(sti.tmax.df %>%
+              dplyr::select(-n_records),
+            by = c("plant_species" = "species")) %>%
+  filter(!is.na(sti)) %>%
+  filter(plant_species %in% bycaste.plants.list$w$plant.species) %>%
+  mutate(caste = "workers")
+
+# males
+cti.tmax.tm.df <- bmbl.plant.df %>%
+  # filter(flw_metric == "species.visit.list") %>%
+  left_join(sti.tmax.df %>%
+              dplyr::select(-n_records),
+            by = c("plant_species" = "species")) %>%
+  filter(!is.na(sti)) %>%
+  filter(plant_species %in% bycaste.plants.list$m$plant.species) %>%
+  mutate(caste = "males")
+
+cti.tmax.all.df <- bind_rows(cti.tmax.tq.df,
+                             cti.tmax.tw.df,
+                             cti.tmax.tm.df) %>%
+  select(-x1)
+
+test <- nest(cti.tmax.all.df,
+             .by = caste,
+             cti_data = everything()) %>%
+  mutate(cti_calc = map(cti_data,
+                        ~ .x %>%
+                          group_by(year, species, caste, plant_species, sti) %>%
+                          summarise(spp.abun = sum(flwr_count_raw),
+                                    spp.abun.wt = sum(flwr_count_weighted)) %>%
+                          group_by(year, species, caste) %>%
+                          summarise(cti_num = sum((spp.abun * sti), na.rm = TRUE),
+                                    cti_den = sum(spp.abun, na.rm = TRUE),
+                                    cti_abun = cti_num / cti_den,
+                                    cti_num_wt = sum((spp.abun.wt * sti), na.rm = TRUE),
+                                    cti_den_wt = sum(spp.abun.wt, na.rm = TRUE),
+                                    cti_abun_wt = cti_num_wt / cti_den_wt)))
+
+test$cti_calc
+
+test <- test %>%
+  mutate(gamm_fit = map(cti_calc,
+                        ~ gamm(cti_abun_wt ~  
+                                 s(year,
+                                   bs = "tp",
+                                   k = 5,
+                                   m = 2) +
+                                 s(year, 
+                                   bs = "tp",
+                                   by = species,
+                                   k = 8,
+                                   m = 1) +
+                                 s(anom,
+                                   # bs = "tp",
+                                   # by = species,
+                                   k = 5) +
+                                 s(snowmelt.doy,
+                                   bs = "tp",
+                                   # by = species,
+                                   k = 5) +
+                                 s(species,
+                                   bs = "re",
+                                   k = 12),
+                               method = "REML",
+                               correlation = corAR1(),
+                               na.action = na.omit,
+                               # family = Gamma(link = "log"),
+                               data = .x %>%
+                                 # filter(!is.na(species)) %>%
+                                 filter(year != 1976) %>%
+                                 # filter(species != "insularis") %>%
+                                 mutate(species = factor(species, ordered = FALSE)) %>%
+                                 left_join(rmbl.anoms.df,
+                                           by = "year") %>%
+                                 left_join(snow.df,
+                                           by = "year"))),
+         )
+
+plot_model(test$gamm_fit[[1]], 
+           type = "pred", 
+           terms = c("year", "species", "anom[mean]", "snowmelt.doy[mean]"), 
+           show.data = T) +
+  facet_wrap(~group) + 
+  theme_heatwave()
+plot_model(test$gamm_fit[[2]], 
+           type = "pred", 
+           terms = c("year", "species", "anom[mean]", "snowmelt.doy[mean]"), 
+           show.data = T) +
+  facet_wrap(~group) + 
+  theme_heatwave()
+plot_model(test$gamm_fit[[3]], 
+           type = "pred", 
+           terms = c("year", "species", "anom[mean]", "snowmelt.doy[mean]"), 
+           show.data = T) +
+  facet_wrap(~group) + 
+  theme_heatwave()
+
+cti.tmax.df <- cti.tmax.all.df %>%
+  group_by(year, species, caste, plant_species, sti) %>%
+  summarise(spp.abun = sum(flwr_count_raw),
+            spp.abun.wt = sum(flwr_count_weighted)) %>%
+  group_by(year, species, caste) %>%
+  summarise(cti_num = sum((spp.abun * sti), na.rm = TRUE),
+            cti_den = sum(spp.abun, na.rm = TRUE),
+            cti_abun = cti_num / cti_den,
+            cti_num_wt = sum((spp.abun.wt * sti), na.rm = TRUE),
+            cti_den_wt = sum(spp.abun.wt, na.rm = TRUE),
+            cti_abun_wt = cti_num_wt / cti_den_wt)
+```
+
+```{r}
+test.fit <- gamm(cti_abun_wt ~  
+                   s(year,
+                     bs = "tp",
+                     k = 5,
+                     m = 2) +
+                   s(year, 
+                     bs = "tp",
+                     by = species,
+                     k = 8,
+                     m = 1) +
+                   s(anom,
+                     # bs = "tp",
+                     # by = species,
+                     k = 5) +
+                   # s(snowmelt.doy,
+                   #   bs = "tp",
+                   #   # by = species,
+                   #   k = 5) +
+                   s(species,
+                     bs = "re",
+                     k = 12),
+                 method = "REML",
+                 correlation = corAR1(),
+                 na.action = na.omit,
+                 data = cti.models.df$cti_calc[[5]] %>%
+                   filter(!year %in% c(1976, 1977, 1980)) %>%
+                   # filter(species != "insularis") %>%
+                   mutate(species = factor(species, ordered = FALSE)) %>%
+                   left_join(rmbl.anoms.df,
+                             by = "year") %>%
+                   left_join(snow.df,
+                             by = "year"))
+
+plot_model(cti.models.df$gamm_fit[[5]],
+           type = "pred",
+           terms = c("anom"
+                     # "year[mean]"
+                     # "snowmelt.doy[mean]"
+                     ))
+
+summary(cti.models.df$gamm_fit[[5]]$gam)
+draw(smooth_estimates(cti.models.df$gamm_fit[[5]], "s(year)"))
+```
+
+## July 30, 2025
+I think the best approach to deal with presence of un-visited taxa in global jackknife analysis is to present a global model for the overall test of are diets getting spicier, is that related to climate. Then, use a by-species model to conduct the jackknife analysis so that we're not inflating the importance of plant taxa in certain bb species because of their strong impact on certain species/therefore the global model fit. 
+
+After re-configuring/refitting global model with correct model formulation, results make a lot more sense. Stick with global model for inference and jackknife analysis. 
+
+```{r}
+cti.spp.plot.df
+
+tmax.gam.spp.plot.df
+
+
+cti.spp.plot.df %>%
+                filter(caste == "workers" & sti_metric == "tmax") %>%
+                rename(year = group,
+                       bombus_species = x) %>%
+                mutate(year = as.numeric(as.character(year))) %>%
+                group_by(bombus_species) %>%
+                arrange(year, .by_group = TRUE) %>%
+                mutate(global_first_cti = first(predicted),
+                       global_last_cti = last(predicted),
+                       global_delta_cti = global_last_cti - global_first_cti) %>%
+                select(bombus_species,
+                       global_delta_cti,
+                       year)
+```
+
+## August 11, 2025
+Things to discuss during next team meeting:
+
+- [ ] Which plant databases are used for particular questions/models
+- [ ] Whether or not to include insularis in models
+- [ ] Where we do/don't include different castes for models (little difference among fitted models by-caste, so it shouldn't matter a ton). 
+- [ ] Do we want to include "optimal" plant CTI value calculations for each bumble bee species?
+
+
+## September 15, 2025
+Objective for this week is to get the analyses pinned down for the first full writeup of the manuscript. Things that need to be done:
+
+- [ ] Filter down to only worker analyses across the board
+- [ ] Remove insularis from all analyses
+- [ ] Update all figures to reflect previous two changes
+- [ ] Supplementary figures? Phenology figure for bees/plants? Diagram of analysis/treatment of data (especially for jackknife analysis)
+
+## September 17, 2025
+```{r}
+plant.spp.plot <- bmbl.plant.df %>%
+  summarise(total_flowers = sum(flwr_count_weighted, na.rm = TRUE), 
+            .by = c(plant_species, species)) %>%
+  group_by(species) %>%
+  arrange(desc(total_flowers), .by_group = TRUE) %>%
+  ungroup() %>%
+  slice_head(n = 5, by = species) %>%
+  filter(!species %in% c("insularis", NA)) %>%
+  mutate(bee_plant = paste0(species, plant_species)) %>%
+  pull(bee_plant)
+
+plant.abun.by.bee.plot <- bmbl.plant.df %>%
+  mutate(bee_plant = paste0(species, plant_species)) %>%
+  filter(bee_plant %in% plant.spp.plot) %>%
+  left_join(sti.tmax.df,
+            by = c("plant_species" = "species")) %>%
+ # filter(!is.na(cool_warm)) %>%
+  ggplot() +
+  geom_point(mapping = aes(x = year,
+                           y = flwr_count_weighted)) +
+  geom_line(mapping = aes(x = year,
+                          y = flwr_count_weighted)) +
+  geom_smooth(mapping = aes(x = year,
+                            y = flwr_count_weighted,
+                            color = cool_warm),
+              method = "gam") +
+  scale_color_manual(values = c("lightblue", "tomato")) +
+  facet_wrap(~ species + plant_species,
+             scales = "free_y",
+             ncol = 5) +
+  xlab("Year") +
+  ylab("Total flower count") +
+  theme_rmbl()
+
+warm.cool.flwr.plot <- bmbl.plant.df %>%
+  mutate(bee_plant = paste0(species, plant_species)) %>%
+  filter(bee_plant %in% plant.spp.plot) %>%
+  left_join(sti.tmax.df,
+            by = c("plant_species" = "species")) %>%
+  filter(!is.na(cool_warm)) %>%
+  mutate(bee_cool_warm = case_when(species %in% c("appositus",
+                                                  "californicus",
+                                                  "nevadensis",
+                                                  "rufocinctus") ~ "warm",
+                                   species %in% c("bifarius",
+                                                  "flavifrons",
+                                                  "mixtus",
+                                                  "occidentalis") ~ "cool")) %>%
+  summarise(total_flowers = sum(flwr_count_weighted, na.rm = TRUE),
+            .by = c(year, cool_warm, bee_cool_warm)) %>%
+  ggplot() +
+  geom_point(mapping = aes(x = year,
+                           y = total_flowers,
+                           color = bee_cool_warm)) +
+  # geom_line(mapping = aes(x = year,
+  #                         y = flwr_count_raw)) +
+  geom_smooth(mapping = aes(x = year,
+                            y = total_flowers,
+                            color = bee_cool_warm),
+              method = "gam") +
+  scale_color_manual(values = c("lightblue", "tomato")) +
+  # facet_wrap(~ cool_warm,
+  #            ncol = 5) +
+  xlab("Year") +
+  ylab("Total flowers observed") +
+  theme_rmbl() +
+  theme(legend.position = "none")
+
+ggsave("../bbc-rmbl/model_plots/plant-abun-by-bee.pdf",
+       plant.abun.by.bee.plot,
+       width = 7.75,
+       height = 12,
+       device = cairo_pdf)
+
+ggsave("../bbc-rmbl/model_plots/plant-abun-cool-warm2.pdf",
+       warm.cool.flwr.plot,
+       width = 3.5,
+       height = 2.5,
+       device = cairo_pdf)
+```
+
+How much of the increase in flowers is driven by an increase in individuals? Or are we seeing a sort of compensatory response of plant individuals to increase flower production per individual?
+
+
+```{r}
+test <- cti.spp.plot.df %>%
+  filter(caste == "workers" & sti_metric == "tmax") %>%
+  rename(year = group,
+         bombus_species = x) %>%
+  mutate(year = as.numeric(as.character(year))) %>%
+  group_by(bombus_species) %>%
+  arrange(year, .by_group = TRUE) %>%
+  mutate(global_first_cti = first(predicted),
+         global_last_cti = last(predicted),
+         global_delta_cti = global_last_cti - global_first_cti) %>%
+  select(bombus_species,
+         global_delta_cti,
+         year) %>%
+  slice_head(n = 1)
+
+test %>%
+  ungroup() %>%
+  summarize(mean_delta = mean(global_delta_cti),
+            sd_delta = sd(global_delta_cti))
+```
+
+### Current best model framework
+```{r}
+library(DHARMa)
+data <- cti.models.df$cti_calc[[5]] %>%
+  ungroup() %>%
+  left_join(rmbl.anoms.df,
+            by = "year") %>%
+  left_join(snow.df,
+            by = "year") %>%
+  filter(!is.na(year)) %>%
+  filter(!is.na(anom)) %>%
+  group_by(species) %>%
+  arrange(year, .by_group = TRUE) %>%
+  mutate(start = row_number() == 1) %>%
+  ungroup() %>%
+  mutate(year_species = interaction(year, species, drop = TRUE)) %>%
+  filter(between(year, 1981, 2025)) %>%
+  # filter(!year %in% c(1976, 1977, 1980)) %>%
+  filter(species != "insularis") %>%
+  mutate(species = factor(species, ordered = FALSE))
+
+m1 <- gam(cti_abun_wt ~  
+            s(year,
+              bs = "tp",
+              k = 5,
+              m = 2) +
+            s(year, 
+              by = species,
+              bs = "tp",
+              m = 1,
+              k = 10) +
+            s(anom,
+              k = 8,
+              bs = "tp") +
+            s(snowmelt.doy,
+              k = 8,
+              bs = "tp") +
+            s(species,
+              k = 8,
+              bs = "re"),
+          # family = tw(link = "log"),
+          # select = TRUE,
+          method = "REML",
+          # correlation = corARMA(form = ~ year | species, p = 1),
+          na.action = na.omit, 
+          data = data)      
+itsadug::check_resid(m1)
+plotResiduals(m1)
+appraise(m1)
+gratia::draw(m1)
+summary(m1)
+gam.check(m1, rep = 100)
+check_autocorrelation(m1)
+acf(residuals(m1),main="raw residual ACF")
+pacf(residuals(m1, type = "pearson"))
+# acf(residuals(m1$lme,type="normalized"),main="standardized residual ACF")
+# pacf(residuals(m1$lme, type = "normalized"))
+plot(m1)
+
+
+marginaleffects::plot_predictions(m1, condition = "year")
+marginaleffects::plot_predictions(m1, condition = "anom")
+marginaleffects::plot_predictions(m1, 
+                                  condition = c("year", 
+                                                "species", 
+                                                anom = mean),
+                                  draw = T) +
+  facet_wrap(~ species, scales = "free_y")
+test.slopes <- modelbased::estimate_slopes(m1, by = "year", length = 50)
+plot(test.slopes)
+summary(test.slopes)
+
+plot_model(m1, 
+           type = "pred",
+           terms = c("year",
+                     "species",
+                     "anom[mean]",
+                     "snowmelt.doy[mean]"),
+           show.data = T) +
+  facet_wrap(~ group, scales = "free_y")
+
+plot_model(m1, 
+           type = "pred",
+           terms = c("year",
+                     "species[occidentalis]",
+                     "anom[mean]",
+                     "snowmelt.doy[mean]"),
+           show.data = F)
+gratia::draw(smooth_estimates(m1, "s(year)"))
+plot_model(m1, 
+           type = "pred",
+           terms = c("anom",
+                     # "species",
+                     "year[mean]",
+                     "snowmelt.doy[mean]"),
+           show.data = F)
+plot_model(m1, 
+           type = "pred",
+           terms = c("snowmelt.doy[all]",
+                     # "species",
+                     "year[mean]",
+                     "anom[mean]"),
+           show.data = F)
+
+data %>%
+  ggplot(mapping = aes(x = anom,
+                       y = snowmelt.doy)) +
+  geom_point() +
+  geom_smooth(method = "glm")
+
+# Heteroskedasticity
+test <- broom::augment(m1)
+
+p1 <- test %>%
+  ggplot() +
+  geom_point(mapping = aes(x = year,
+                           y = .resid)) +
+  # geom_smooth(mapping = aes(x = year,
+  #                          y = .resid,
+  #                          color = species)) +
+  facet_wrap(~ species) +
+  theme_rmbl()
+p2 <- test %>%
+  ggplot() +
+  geom_point(mapping = aes(x = anom,
+                           y = .resid)) +
+  theme_rmbl()
+p3 <- test %>%
+  ggplot() +
+  geom_point(mapping = aes(x = snowmelt.doy,
+                           y = .resid)) +
+  theme_rmbl()
+
+bottom.row <- cowplot::plot_grid(plotlist = list(p2, p3))
+cowplot::plot_grid(plotlist =  p1, bottom.row, 
+                   nrow = 2,
+                   rel_heights = c(1, 1.5))
+```
+
+### Pedersen frameworks/playground
+```{r}
+# Model I
+m2 <- gam(cti_abun_wt ~  
+            # s(year,
+            #   bs = "tp",
+            #   k = 5,
+            #   m = 2) +
+            s(year, 
+              by = species,
+              bs = "tp",
+              m = 2,
+              k = 8) +
+            s(anom,
+              k = 8,
+              bs = "tp") +
+            s(snowmelt.doy,
+              k = 8,
+              bs = "tp") +
+            s(species,
+              k = 8,
+              bs = "re"),
+          # family = tw(link = "log"),
+          # select = TRUE,
+          method = "REML",
+          # correlation = corARMA(form = ~ year | species, p = 1),
+          na.action = na.omit, 
+          data = data)    
+summary(m2)
+appraise(m2)
+gam.check(m2)
+marginaleffects::plot_predictions(m2, condition = "year")
+marginaleffects::plot_predictions(m2, 
+                                  condition = c("year", 
+                                                "species", 
+                                                anom = mean),
+                                  draw = T, points = 0.5, rug = T) +
+  facet_wrap(~ species, scales = "free_y")
+
+# Model G (Bad fit!)
+m3 <- gam(cti_abun_wt ~  
+            s(year,
+              bs = "tp",
+              k = 8,
+              m = 2) +
+            # s(year, 
+            #   by = species,
+            #   bs = "tp",
+            #   m = 2,
+            #   k = 8) +
+            s(anom,
+              k = 8,
+              bs = "tp") +
+            s(snowmelt.doy,
+              k = 8,
+              bs = "tp") +
+            s(species,
+              k = 8,
+              bs = "re"),            ,
+          # family = tw(link = "log"),
+          # select = TRUE,
+          method = "REML",
+          # correlation = corARMA(form = ~ year | species, p = 1),
+          na.action = na.omit, 
+          data = data)    
+summary(m3)
+appraise(m3)
+gam.check(m3)
+marginaleffects::plot_predictions(m3, condition = "year")
+marginaleffects::plot_predictions(m3,
+                                  condition = c("year",
+                                                "species",
+                                                anom = mean),
+                                  draw = T, points = 0.5, rug = T) +
+  facet_wrap(~ species, scales = "free_y")
+```
+
+### Temporal autocorrelation frameworks
+```{r}
+gi.test.ar1 <- gamm(cti_abun_wt ~  
+                 s(year,
+                   k = 5,
+                   bs = "tp") +
+                 s(year, 
+                   by = species,
+                   bs = "tp",
+                   k = 5,
+                   m = 1) +
+                 s(anom) +
+                 s(snowmelt.doy) +
+                 s(species,
+                   bs = "re"),
+               # select = TRUE,
+               method = "REML",
+               # family = Gamma(link = "log"),
+               # family = Tweedie(p = 1.5),
+               correlation = corAR1(form = ~ year | species,
+                                    value = 0.1),
+               na.action = na.omit, 
+               data = cti.models.df$cti_calc[[5]] %>%
+                 # filter(between(year, 1980, 2025)) %>%
+                 filter(!year %in% c(1976, 1977, 1980)) %>%
+                 filter(species != "insularis") %>%
+                 mutate(species = factor(species, ordered = FALSE)) %>%
+                 left_join(rmbl.anoms.df,
+                           by = "year") %>%
+                 left_join(snow.df,
+                           by = "year"))
+gi.test.ar2 <- gamm(cti_abun_wt ~  
+                 s(year,
+                   k = 5,
+                   bs = "tp") +
+                 s(year, 
+                   by = species,
+                   bs = "tp",
+                   k = 5,
+                   m = 1) +
+                 s(anom) +
+                 s(snowmelt.doy) +
+                 s(species,
+                   bs = "re"),
+               # select = TRUE,
+               method = "REML",
+               # family = Gamma(link = "log"),
+               # family = Tweedie(p = 1.5),
+               correlation = corARMA(form = ~ year | species, 
+                                     p = 2),
+               na.action = na.omit, 
+               data = cti.models.df$cti_calc[[5]] %>%
+                 # filter(between(year, 1980, 2025)) %>%
+                 filter(!year %in% c(1976, 1977, 1980)) %>%
+                 filter(species != "insularis") %>%
+                 mutate(species = factor(species, ordered = FALSE)) %>%
+                 left_join(rmbl.anoms.df,
+                           by = "year") %>%
+                 left_join(snow.df,
+                           by = "year"))
+gi.test.ar3 <- gamm(cti_abun_wt ~  
+                 s(year,
+                   k = 10,
+                   bs = "tp") +
+                 s(year, 
+                   by = species,
+                   bs = "tp",
+                   k = 10,
+                   m = 1) +
+                 s(anom) +
+                 s(snowmelt.doy) +
+                 s(species,
+                   bs = "re"),
+               # select = TRUE,
+               method = "REML",
+               # family = Gamma(link = "log"),
+               # family = Tweedie(p = 1.5),
+               correlation = corAR1(value = 0.2,
+                                    form = ~ year | species),
+               na.action = na.omit, 
+               data = cti.models.df$cti_calc[[5]] %>%
+                 # filter(between(year, 1980, 2025)) %>%
+                 filter(!year %in% c(1976, 1977, 1980)) %>%
+                 filter(species != "insularis") %>%
+                 mutate(species = factor(species, ordered = FALSE)) %>%
+                 left_join(rmbl.anoms.df,
+                           by = "year") %>%
+                 left_join(snow.df,
+                           by = "year"))
+
+anova(gi.test.ar1$lme, 
+      gi.test.ar2$lme, 
+      gi.test.ar3$lme)
+# anova(gi.test.m1$lme, gi.test.m2$lme)
+summary(gi.test.ar1$gam)
+gam.check(gi.test.ar1$gam)
+
+acf(residuals(gi.test.ar1$gam),main="raw residual ACF")
+acf(residuals(gi.test.ar1$lme,type="normalized"),main="standardized residual ACF")
+pacf(residuals(gi.test.ar1$lme, type = "normalized"))
+
+plot_model(gi.test.ar1, 
+             type = "pred",
+             terms = c("year",
+                       "species",
+                       "anom[mean]",
+                       "snowmelt.doy[mean]"),
+             show.data = T) +
+  facet_wrap(~ group, scales = "free_y")
+  
+plot_model(gi.test.ar3, 
+           type = "pred",
+           terms = c("year",
+                     # "species",
+                     "anom[mean]",
+                     "snowmelt.doy[mean]"),
+           show.data = F)
+plot_model(gi.test.ar3, 
+           type = "pred",
+           terms = c("anom",
+                     # "species",
+                     "year[mean]",
+                     "snowmelt.doy[mean]"),
+           show.data = F)
+```
+
+### Figure testing weighted flower values -- need to update MS figure accordingly
+```{r}
+bmbl.plant.df %>%
+  mutate(bee_plant = paste0(species, plant_species)) %>%
+  # filter(bee_plant %in% plant.spp.plot) %>%
+  left_join(sti.tmax.df,
+            by = c("plant_species" = "species")) %>%
+  filter(plant_species == "Potentilla pulcherrima") %>%
+  ggplot() +
+  geom_point(mapping = aes(x = year,
+                           y = flwr_count_weighted)) +
+  geom_line(mapping = aes(x = year,
+                          y = flwr_count_weighted)) +
+  geom_smooth(mapping = aes(x = year,
+                            y = flwr_count_weighted,
+                            color = cool_warm),
+              method = "gam") +
+  scale_color_manual(values = c("lightblue", "tomato")) +
+  facet_wrap(~ species + plant_species,
+             # scales = "free_y",
+             ncol = 8) +
+  xlab("Year") +
+  ylab("Total flower count") +
+  theme_rmbl()
+```
+
+```{r}
+data %>%
+  ggplot() +
+    geom_point(mapping = aes(x = anom,
+                            y = total_snow,
+                            color = year),
+               size = 3) +
+  geom_smooth(mapping = aes(x = anom,
+                            y = total_snow),
+              method = "gam",
+              formula = y ~ s(x, bs = "tp", k = 5)) +
+  scale_color_viridis_c(option = "rocket") +
+  theme_rmbl()
+```
+
+
+```{r}
+bumblebee.colors = c(
+"appositus" = c("#762A83"),
+"bifarius" = c("#2166AA"),
+"flavifrons" = c("#1B7837"),
+"rufocinctus" = c("#CC4C02"),
+"mixtus" = c("#994455"),
+"californicus" = c("#997700"),
+"occidentalis" = c("#AAAA00"),
+"nevadensis" = c("#A50026"),
+"insularis" = c("#662506"))
+
+appo.color = c("#762A83", "#C2A5CF")
+bifa.color = c("#2166AA", "#92C5DE")
+flav.color = c("#1B7837", "#ACD39E")
+rufo.color = c("#CC4C02", "#FB9A29")
+mixt.color = c("#994455", "#EE99AA")
+cali.color = c("#997700", "#EECC66")
+occi.color = c("#AAAA00", "#CCDDAA")
+neva.color = c("#A50026", "#F4A582")
+insu.color = c("#662506", alpha("#662506", 0.1))
+
+bumblebee.colors = c(
+"appositus" = c("#762A83"),
+"bifarius" = c("#2166AA"),
+"flavifrons" = c("#1B7837"),
+"rufocinctus" = c("#CC4C02"),
+"mixtus" = c("#994455"),
+"californicus" = c("#997700"),
+"occidentalis" = c("#AAAA00"),
+"nevadensis" = c("#A50026"),
+"insularis" = c("#662506"))
+```
+
+```{r}
+# create categories for hot/cool/dry/wet years
+mean(data$total_snow, na.rm = T) # = 1034.651
+mean(data$anom) # = 0.589
+data2 <- data %>%
+  right_join(w.bee.data.df,
+            by = c("year" = "year",
+                   "species" = "species.x")) %>%
+    mutate(dry_wet_yr = case_when(total_snow < mean(total_snow, na.rm = T) ~ "dry_year",
+                                total_snow >= mean(total_snow, na.rm = T) ~ "wet_year"),
+         hot_cold_yr = case_when(anom < mean(anom, na.rm = T) ~ "cold_year",
+                                 anom >= mean(anom, na.rm = T) ~ "hot_year"),
+         dwhc_yr = case_when(dry_wet_yr == "dry_year" & hot_cold_yr == "cold_year" ~ "black",
+                             dry_wet_yr == "dry_year" & hot_cold_yr == "hot_year" ~ "#c85a5a",
+                             dry_wet_yr == "wet_year" & hot_cold_yr == "hot_year" ~ "#574249",
+                             dry_wet_yr == "wet_year" & hot_cold_yr == "cold_year" ~ "#64acbe"))
+
+data2 %>%
+  filter(!is.na(year)) %>%
+  ggplot() + 
+  geom_point(mapping = aes(x = cti_abun_wt.x,
+                           y = total_workers,
+                           color = dwhc_yr,
+                           fill = dwhc_yr),
+             size = 2) +
+  geom_smooth(mapping = aes(x = cti_abun_wt.x,
+                           y = total_workers),
+              color = "black",
+              fill = "black",
+              method = "gam",
+              formula = y ~ s(x, bs = "tp", k = 5)) +
+  scale_color_identity() +
+  scale_fill_identity() +
+  # scale_color_manual(values = data2$dwhc_yr) +
+  # scale_fill_manual(values = data2$dwhc_yr) +
+  facet_wrap(~ species, scales = "free") +
+  theme_rmbl() +
+  theme(legend.position = "bottom")
+```
+
+```{r}
+palette <- c(
+  "dry_cold"  = "#E8E8E8",
+  "dry_hot"   = "#c85a5a",
+  "wet_hot"   = "#574249",
+  "wet_cold"  = "#64acbe"
+)
+
+# But your dwhc_yr currently contains the hex strings. Create a label column instead:
+data2 <- data2 %>%
+  mutate(dwhc_lab = case_when(
+    dwhc_yr == "#E8E8E8" ~ "dry_cold",
+    dwhc_yr == "#c85a5a" ~ "dry_hot",
+    dwhc_yr == "#574249" ~ "wet_hot",
+    dwhc_yr == "#64acbe" ~ "wet_cold",
+    TRUE ~ NA_character_
+  ))
+
+gg <- data2 %>%
+  filter(!is.na(dwhc_lab)) %>%
+  ggplot(aes(x = cti_abun_wt.x, y = total_workers, color = dwhc_lab, fill = dwhc_lab)) +
+  geom_point(shape = 21, size = 2) +
+  scale_color_manual(values = palette) +
+  scale_fill_manual(values = palette) +
+  facet_wrap(~ species, scales = "free") +
+  theme_minimal()
+print(gg)
+
+
+
+```
+
+## 2026-01-28
+Analysis framework for by-species wCTI vs abundance models to identify optimal plant CTI values for each species worker abundance (also need to do this for queens)
+
+```{r}
+cti.abun.models.df <- w.bee.data.df %>%
+  rename(species = species.x) %>%
+  filter(!is.na(cti_abun_wt)) %>%
+  mutate(site = factor(site, ordered = FALSE)) %>%
+  nest(.by = c(species),
+       data = everything()) %>%
+  mutate(gam_fit = map(data,
+                       ~ gam(total_workers ~ 
+                               s(cti_abun_wt, bs = "tp", k = 4) +
+                               s(site, bs = "re"),
+                             data = .x,
+                             family = nb(),
+                             na.action = na.omit)),
+         glm_fit = map(data,
+                        ~ glmmTMB(total_workers ~
+                                    poly(cti_abun_wt, degree = 2, raw = F) + 
+                                    (1 | site),
+                                  data = .x,
+                                  family = nbinom2(),
+                                  na.action = na.omit)),
+         gam_plot = map(gam_fit,
+                        ~ marginaleffects::plot_predictions(.x,
+                                                            condition = c("cti_abun_wt"))),
+         glm_plot = map(glm_fit,
+                        ~ marginaleffects::plot_predictions(.x,
+                                                            condition = c("cti_abun_wt"),
+                                                            vcov = T) +
+                          theme_rmbl()),
+         dens_plot = map2(data, species,
+                         ~ .x %>%
+                           filter(species == .y) %>%
+                           ggplot() +
+                           geom_density(mapping = aes(x = cti_abun_wt), adjust = 3) +
+                           # facet_wrap(~ species.x, scales = "free") +
+                           theme_rmbl()),
+         glm_plot_df = map2(glm_plot, species,
+                           ~ tibble(ggplot_build(.x)$plot$data) %>%
+                             mutate(species = .y,
+                                    maxima = max(estimate),
+                                    maxima.x = case_when(estimate == maxima ~ cti_abun_wt)))) %>%
+  rename_with(~ paste0("abun_", .))
+
+cowplot::plot_grid(plotlist = cti.abun.models.df$abun_gam_plot,
+                   labels = cti.abun.models.df$species.x)
+cowplot::plot_grid(plotlist = cti.abun.models.df$abun_glm_plot,
+                   labels = cti.abun.models.df$species.x)
+cowplot::plot_grid(plotlist = cti.abun.models.df$abun_dens_plot,
+                   labels = cti.abun.models.df$species.x)
+
+
+for (i in 1:nrow(cti.abun.models.df)) {
+  # print(summary(cti.abun.models.df$glmm_fit[[i]]))
+  print(cti.abun.models.df$species.x[[i]])
+  print(car::Anova(cti.abun.models.df$glm_fit[[i]], type = "III"))
+}
+
+bind_rows(cti.abun.models.df$abun_glm_plot_df) %>%
+  ggplot() +
+  geom_jitter(# data = bind_rows(cti.abun.models.df$data) %>%
+                # mutate(species = species.x),
+              data = data %>%
+                right_join(bind_rows(cti.abun.models.df$abun_data),
+                           by = c("year" = "year",
+                                  "species" = "species")) %>%
+                mutate(dry_wet_yr = case_when(total_snow < mean(total_snow, na.rm = T) ~ "dry_year",
+                                              total_snow >= mean(total_snow, na.rm = T) ~ "wet_year"),
+                       hot_cold_yr = case_when(anom < mean(anom, na.rm = T) ~ "cold_year",
+                                               anom >= mean(anom, na.rm = T) ~ "hot_year"),
+                       dwhc_yr = case_when(dry_wet_yr == "dry_year" & hot_cold_yr == "cold_year" ~ "black",
+                                           dry_wet_yr == "dry_year" & hot_cold_yr == "hot_year" ~ "#c85a5a",
+                                           dry_wet_yr == "wet_year" & hot_cold_yr == "hot_year" ~ "#574249",
+                                           dry_wet_yr == "wet_year" & hot_cold_yr == "cold_year" ~ "#64acbe")),
+              
+              mapping = aes(x = cti_abun_wt.x,
+                           y = total_workers,
+                           color = dwhc_yr,
+                           fill = dwhc_yr),
+              size = 2.5,
+              alpha = 0.5) +
+  geom_ribbon(mapping = aes(x = cti_abun_wt,
+                            ymin = conf.low,
+                            ymax = conf.high),
+              alpha = 0.25,
+              fill = "black") +
+  geom_line(mapping = aes(x = cti_abun_wt,
+                          y = estimate),
+            color = "black") +
+  geom_vline(mapping = aes(xintercept = maxima.x),
+             color = "tomato") +
+  scale_color_identity() +
+  scale_fill_identity() +
+  facet_wrap(~ species, scales = "free") +
+  theme_rmbl() +
+  theme(legend.position = "bottom")
+
+cti.abun.models.df$glm_plot_df[[1]]
+
+write_csv(x = bind_rows(cti.abun.models.df$abun_glm_plot_df),
+          file = "./data/abun-cti-glm-plot-data.csv")
+```
+
+```{r}
+snow2.df %>%
+  bind_cols(read_csv("./data/snow-water.csv") %>%
+              select(total_snow_water)) %>%
+  ggplot(mapping = aes(x = year,
+                       y = total_snow)) +
+  geom_point() +
+  geom_smooth(method = "gam") +
+  theme_rmbl()
+
+snow.test.raster <- rast("../../../Downloads/ensemble_8GCMs_ssp126_2011_2040/ensemble_8GCMs_ssp126_2011_2040_bioclim/ensemble_8GCMs_ssp126_2011_2040_PAS.tif")
+
+plot(snow.test.raster)
+terra::nlyr(snow.test.raster)
+```
+
+
+```{r}
+set.seed(1)
+temperature <- rnorm(100)
+precipitation <- temperature + rnorm(100, 0, 0.5)  # correlated
+abundance <- 2*temperature + rnorm(100)
+
+df <- data.frame(abundance, temperature, precipitation)
+
+mod <- lm(abundance ~ temperature + precipitation, df)
+
+summary(mod)
+anova(mod)            # Sequential
+library(car)
+Anova(mod, type = 2)
+
+model <- lm(mpg ~ wt + hp, data = mtcars)
+summary(model)
+
+set.seed(1)
+
+A <- factor(rep(c("A1","A2"), each=20))
+B <- factor(rep(rep(c("B1","B2"), each=10), 2))
+
+y <- 5 + 
+     ifelse(A=="A2", 2, 0) +
+     ifelse(B=="B2", 3, 0) +
+     rnorm(40)
+
+df <- data.frame(y, A, B)
+
+mod <- lm(y ~ A * B, df)
+
+anova(mod)              # Type I
+library(car)
+Anova(mod, type=2)      # Type II
+Anova(mod, type=3) 
+```
+
+```{r}
+library(tidyverse)
+library(brglm)
+library(sjPlot)
+
+set.seed(123)
+
+# Treatments
+species <- factor(rep(c("Control","Sp1","Sp2","Sp3","Sp4","Sp5"), each = 10))
+
+# Survival probabilities for species
+p <- c(
+  rep(1,10),      # Control (all survive)
+  rbinom(10,1,0.8),
+  rbinom(10,1,0.6),
+  rbinom(10,1,0.5),
+  rbinom(10,1,0.3),
+  rbinom(10,1,0.2)
+)
+
+dat <- data.frame(
+  species = species,
+  survive = p
+)
+
+dat
+
+model <- glm(survive ~ species,
+             data = dat,
+             family = binomial)
+
+summary(model)
+
+
+library(brglm)
+
+brglm.model <- brglm::brglm(survive ~ species,
+             data = dat,
+             family = binomial)
+summary(test.brglm)
+
+sjPlot::plot_model(test.brglm, type = "pred", terms = "species")
+```
+
+```{r}
+test.df %>%
+  filter(.draw == 1 & era == "present") %>%
+  mutate(median_abun_present = median(abun_prediction, na.rm = TRUE), 
+         .by = c(.draw, ssp, species, era))
+```
+

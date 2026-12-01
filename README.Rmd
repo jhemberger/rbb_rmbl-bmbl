@@ -1,0 +1,51 @@
+---
+title: "Bumble bee microcolony responses to simuilated heatwaves"
+subtitle: "Data cleaning and analysis notebook"
+date: "`r format(Sys.time(), '%B %d, %Y')`"
+output: html_notebook
+---
+
+**Name:** Jeremy Hemberger
+**Email:** j.hemberger.wisc@gmail.com
+**Institution:** University of California Davis | Department of Entomology and Nematology
+
+# Goals and Milestones
+
+# Notes
+**March 3, 2020:**
+Performed a power analysis to determine the approximate sample size needed for each treatment group.  Analysis was based on variance estimates calculated from 2017/2018 microcolony experiments (btwn/within group variation) using 100% constant ration groups (the most variable) for the within group variation calculation.  
+
+Sample size estimate per treatment group: 10 microcolonies 
+
+Will need to break these up into different climate/flight chambers.  With pi builds looking relatively complex/pricey, best option seems to be 5 microcolonies in each of two flight chambers per treatment.
+
+Will need to examine: 
+- [ ] will bees be able to find their way back to THEIR microcolony (opalith tags, coded entrances)
+- [ ] how much pollen and nectar are needed per chamber per day?  Can we have that many artificial flowers? 
+- [ ] how will bees collect pollen?  Pipe cleaners? Pollen patties?
+- [ ] water foraging - have open access - but need to record if water foraging changes as a function of treatment
+- [ ] how much nectar/water is lost to evaporation?  Need to control for this.
+- [ ] to what location is the heat wave calibrated to? I think should be location queens qere collected from.
+- [ ] Duration of experiment - single heat wave or multiple? Do this over multiple experiemnts? 
+- [ ] how many species? impatiens + vos + bifarius? Depends on duration/design
+- [ ] how to calculate per microcolony resource consumption? Depends on whether foraging is open or restricted.  If open, can only really calculate average consumption per colony
+- [ ] only collect nectar? not as realistic, but unsure of how to easily and realistically present pollen in the quantity needed to sustain microcolonies.  Not just a choice test, they need to sustain from it.
+- [ ] what stage will microcolonies be at when experiment starts?  With drones in pupae? Just initiated? 
+  - Seems that just initiated gives greatest chance at seeing differences in mass/development (there's a sub question here of colony stage during heat waves).  
+  - Just intiaited seems less realistic biologically as heat waves are more likely to hit during mid-season when colonies are strongest. 
+  - Model projections suggest that most heat waves will occur between July and August, with a decent amount in June as well.
+  - but what is mid-stage in a microcolony? does time snce initiation really matter if we can keep mc's rolling for many more months than colonies would exist naturally?
+- [ ] 
+
+**March 23, 2020:**
+Pulling historical and modeled heat wave data from Cal-Adapt for NSF proposal.  Data pulled includes number of extreme heat days per year, timing of extreme heat days, heat wave frequency, and heat wave maximum duration.  Sites to to include, by watershed, including name, RCP scenario, and threshold temperature for heatwave:
+
+  1. El Toro Creek-Salinas River Watershed (Monterrey) | RCP 4.5 | 90F
+  2. Upper Putah Creek Watershed (McLaughlin) | RCP 4.5 | 98.4F
+  3. Truckee River Watershed (Sierra) | RCP 4.5 | 86.3F
+  
+  Each has area/dataset has 4 model projections:
+  1. `HadGEM2-ES`: warmer, drier projection
+  2. `CNRM-CM5`: cooler, wetter projection
+  3. `CanESM2`: average simulation (of 1 and 2)
+  4. `MIROC5`: complement: model simulation most unlike the first three

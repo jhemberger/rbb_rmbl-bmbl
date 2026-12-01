@@ -1,0 +1,657 @@
+---
+title: "RMBL BMBL: exploring the indirect consequences of a warming climate on bumble bees"
+subtitle: "CTI jackknife"
+date: "`r format(Sys.time(), '%B %d, %Y')`"
+output: html_notebook
+---
+
+**Name:** Jeremy Hemberger
+**Email:** j.a.hemberg@gmail.com
+**Institution:** University of Minnesota | Department of Entomology
+
+# 📦 LOAD PACKAGES
+```{r}
+library(terra)
+library(sf)
+# library(qgisprocess)
+# qgis_configure()
+library(rgbif)
+library(RcppRoll)
+library(janitor)
+library(foreach)
+library(tidyverse)
+```
+
+# 💾 LOAD DATA
+
+
+# 🏗️ BUILD ANALYSIS
+## Jackknife function (change in global model R2, delta CTI)
+```{r jacknife-function_delta-r2}
+library(progress)
+library(ggeffects)
+plant.species <- sti.tmax.df %>%
+  pull(species)
+
+# Test with a single species
+# species <- species[20]
+
+jackknife.model.list <- list()
+
+# This will take 4-10 minutes to run
+pb <- progress_bar$new(total = length(plant.species),
+                       format = "  processing [:bar] :percent eta: :eta",)
+pb$tick(0)
+foreach(i = 1:length(plant.species)) %do% {
+  pb$tick()
+  # print(species[i])
+  spp <- plant.species[i] # Define species omitted
+  # print(spp)
+  
+  # Remove plant species i from precursor dataframe
+  df1 <- bmbl.plant.df %>%
+    # filter(flw_metric == "species.visit.list") %>%
+    left_join(sti.tmax.df %>%
+                dplyr::select(-n_records),
+              by = c("plant_species" = "species")) %>%
+    filter(!is.na(sti)) %>%
+    filter(plant_species != spp) %>%
+    filter(plant_species %in% bycaste.plants.list$w$plant.species) # from wrangling-and-analyses.Rmd
+  
+  # Recalculate CTI without plant species i
+  df2 <- df1 %>%
+    group_by(year, species, plant_species, sti) %>%
+    summarise(spp.abun = sum(flwr_count_raw),
+              spp.abun.wt = sum(flwr_count_weighted)) %>%
+    group_by(year, species) %>%
+    summarise(cti_num = sum((spp.abun * sti), na.rm = TRUE),
+              cti_den = sum(spp.abun, na.rm = TRUE),
+              cti_abun = cti_num / cti_den,
+              cti_num_wt = sum((spp.abun.wt * sti), na.rm = TRUE),
+              cti_den_wt = sum(spp.abun.wt, na.rm = TRUE),
+              cti_abun_wt = cti_num_wt / cti_den_wt)
+  
+  # Append temperature anomalies, snow melt date
+  df3 <- df2 %>%
+    # filter(year != 1974) %>%
+    # filter(species != "insularis") %>%
+    # filter(model == "tmax") %>%
+    mutate(species = factor(species, ordered = FALSE)) %>%
+    filter(!year %in% c(1976, 1977, 1980)) %>%
+    left_join(rmbl.anoms.df,
+              by = "year") %>%
+    left_join(snow.df,
+              by = "year")
+  
+  # model.df <- nest(ungroup(df3),
+  #                  .by = c(species))
+    
+  
+  # Fit jackknife model
+  jackknife.m1 <- gamm(cti_abun_wt ~  
+                                 s(year,
+                                   bs = "tp",
+                                   k = 5,
+                                   m = 2) +
+                                 s(year, 
+                                   bs = "tp",
+                                   by = species,
+                                   k = 8,
+                                   m = 1) +
+                                 s(anom,
+                                   # bs = "tp",
+                                   # by = species,
+                                   k = 5) +
+                                 s(snowmelt.doy,
+                                   bs = "tp",
+                                   # by = species,
+                                   k = 5) +
+                                 s(species,
+                                   bs = "re",
+                                   k = 12),
+                               method = "REML",
+                               correlation = corAR1(),
+                               na.action = na.omit,
+                               data = df3)
+  
+  # Predict CTI
+  delta.df <- as_tibble(predict_response(jackknife.m1,
+                                         terms = c("species",
+                                                   "year[all]",
+                                                   "snowmelt.doy[mean]",
+                                                   "anom[mean]"))) %>%
+    mutate(year = as.numeric(as.character(group))) %>%
+    rename(bombus_species = x) %>%
+    group_by(bombus_species) %>%
+    arrange(year, .by_group = TRUE) %>%
+    mutate(jack_first_cti = first(predicted),
+           jack_last_cti = last(predicted),
+           jack_delta_cti = jack_last_cti - jack_first_cti) %>%
+    left_join(cti.spp.plot.df %>%
+                filter(caste == "workers" & sti_metric == "tmax") %>%
+                rename(year = group,
+                       bombus_species = x) %>%
+                mutate(year = as.numeric(as.character(year))) %>%
+                group_by(bombus_species) %>%
+                arrange(year, .by_group = TRUE) %>%
+                mutate(global_first_cti = first(predicted),
+                       global_last_cti = last(predicted),
+                       global_delta_cti = global_last_cti - global_first_cti) %>%
+                select(bombus_species,
+                       global_delta_cti,
+                       year),
+              # tmax.gam.spp.plot.df %>%
+              #           rename(year = x, bombus_species = group_col) %>%
+              #           group_by(bombus_species) %>%
+              #           arrange(year, .by_group = TRUE) %>%
+              #           mutate(global_first_cti = first(predicted),
+              #                  global_last_cti = last(predicted),
+              #                  global_delta_cti = global_last_cti - global_first_cti) %>%
+              #           select(bombus_species, year, global_delta_cti),
+              by = c("year" = "year",
+                     "bombus_species" = "bombus_species")) %>%
+    mutate(percent_diff = (jack_delta_cti - global_delta_cti) / abs(global_delta_cti),
+           abs_diff = global_delta_cti - jack_delta_cti,
+           plant_species = spp) %>%
+    select(plant_species, everything())
+
+  
+  jackknife.model.list[[i]] <- delta.df
+  
+}
+
+names(jackknife.model.list) <- plant.species
+
+jackknife.df <- bind_rows(jackknife.model.list)
+
+jackknife2.df <- jackknife.df %>% 
+  ungroup() %>%
+  # filter(!is.na(status)) %>%
+  # filter(!is.na(warm_cool_byspp)) %>%
+  summarise(mean_abs_diff = mean(abs_diff, na.rm = TRUE),
+            mean_percent_diff = mean(percent_diff, na.rm = TRUE),
+            pd_upper_ci = mean_percent_diff + 1.96 * (sd(percent_diff, na.rm = T) / sqrt(n())),
+            pd_lower_ci = mean_percent_diff - 1.96 * (sd(percent_diff, na.rm = T) / sqrt(n())),
+            upper_ci = mean_abs_diff + 1.96 * (sd(abs_diff, na.rm = T) / sqrt(n())),
+            lower_ci = mean_abs_diff - 1.96 * (sd(abs_diff, na.rm = T) / sqrt(n())),
+            .by = c(plant_species, bombus_species)) %>%
+  # slice_head(by = c(plant_species, bombus_species)) %>%
+  filter(mean_percent_diff != 0)
+
+abun.contr.gg <- jackknife.df %>% 
+  ungroup() %>%
+  # slice_tail(by = c(plant_species, bombus_species)) %>%
+  # filter(mean_abs_diff >= 0.4 | mean_abs_diff <= 0.1) %>%
+  group_by(bombus_species) %>%
+  filter(dense_rank(abs_diff) <= 3 | dense_rank(desc(abs_diff)) <= 3) %>%
+  # mutate(commonness2 = commonness / max(commonness)) %>%
+  mutate(plus_minus = case_when(abs_diff > 0 ~ "positive",
+                                abs_diff < 0 ~ "negative"),
+         plant_species = tidytext::reorder_within(plant_species, abs_diff, bombus_species)) %>%
+  ggplot() +
+  # geom_jitter(data = spp.contr.df,
+  #             mapping = aes(x = species,
+  #                           y = abs_diff,
+  #                           color = warm_cool_bygrid),
+  #             alpha = 0.01) +
+  geom_hline(yintercept = 0,
+             linetype = "dashed") +
+  geom_point(mapping = aes(x = plant_species,
+                                y = abs_diff,
+                                # ymax = upper_ci,
+                                # ymin = lower_ci,
+                                color = plus_minus
+                                # size = commonness2
+                                ),
+                  size = 3) +
+  # scale_size_area(
+  #   max_size = 3,
+  #   breaks = c(0.25,0.5,0.75,1),
+  #   # labels = c("0","5","10","20","25+"),
+  #   guide = "legend",
+  #   limits = c(0, 1)
+  #   # oob = scales::squish
+  # ) +
+  ylab("Mean absolute difference in CTI (°C)") +
+  scale_y_continuous(limits = c(-1, 2), breaks = c(-1, 0, 1, 2)) +
+  upstartr::scale_x_reordered() +
+  facet_wrap(~ bombus_species, scales = "free_y") +
+  scale_color_manual(values = c("#A6D8EDFF", "tomato")) +
+  coord_flip() +
+  theme_rmbl() +
+  theme(legend.position = "none")
+abun.contr.gg
+
+# Top 6 plant species across entire bumble bee community
+jackknife.df %>% 
+  ungroup() %>%
+  # slice_tail(by = c(plant_species, bombus_species)) %>%
+  # filter(mean_abs_diff >= 0.4 | mean_abs_diff <= 0.1) %>%
+  summarise(mean_abs_diff = mean(abs_diff, na.rm = TRUE),
+            sd_abs_diff = sd(abs_diff, na.rm = TRUE),
+            .by = "plant_species") %>%
+  filter(dense_rank(mean_abs_diff) <= 3 | dense_rank(desc(mean_abs_diff)) <= 3) %>%
+  arrange(desc(mean_abs_diff)) %>%
+  mutate(plant_species = factor(plant_species, ordered = TRUE)) %>%
+  # mutate(commonness2 = commonness / max(commonness)) %>%
+  mutate(plus_minus = case_when(mean_abs_diff > 0 ~ "positive",
+                                mean_abs_diff < 0 ~ "negative")) %>%
+  ggplot() +
+  # geom_jitter(data = spp.contr.df,
+  #             mapping = aes(x = species,
+  #                           y = abs_diff,
+  #                           color = warm_cool_bygrid),
+  #             alpha = 0.01) +
+  geom_hline(yintercept = 0,
+             linetype = "dashed") +
+  geom_pointrange(mapping = aes(x = plant_species,
+                                y = mean_abs_diff,
+                                ymax = mean_abs_diff + sd_abs_diff,
+                                ymin = mean_abs_diff - sd_abs_diff,
+                                color = plus_minus
+                                # size = commonness2
+                                ),
+                  size = 3) +
+  # scale_size_area(
+  #   max_size = 3,
+  #   breaks = c(0.25,0.5,0.75,1),
+  #   # labels = c("0","5","10","20","25+"),
+  #   guide = "legend",
+  #   limits = c(0, 1)
+  #   # oob = scales::squish
+  # ) +
+  ylab("Mean absolute difference in CTI (°C)") +
+  scale_y_continuous(limits = c(-1, 2), breaks = c(-1, 0, 1, 2)) +
+  upstartr::scale_x_reordered() +
+  # facet_wrap(~ bombus_species, scales = "free_y") +
+  scale_color_manual(values = c("#A6D8EDFF", "tomato")) +
+  coord_flip() +
+  theme_rmbl() +
+  theme(legend.position = "none")
+
+ggsave("../model_plots/jackknife.pdf",
+       abun.contr.gg,
+       device = cairo_pdf,
+       width = 9,
+       height = 7)
+```
+
+### Calculate top species contributions
+```{r}
+jackknife.df %>%
+  group_by(bombus_species) %>%
+  filter(dense_rank(abs_diff) <= 3 | dense_rank(desc(abs_diff)) <= 3) %>%
+  ungroup() %>%
+  slice_head(by = c(plant_species, bombus_species)) %>%
+  summarise(mean_abs_diff = mean(abs_diff, na.rm = TRUE),
+            sd_abs_diff = sd(abs_diff, na.rm = TRUE),
+            .by = plant_species) %>%
+  arrange(desc(mean_abs_diff))0
+```
+
+
+## Jackknife function (all spp, nested df structure)
+```{r}
+library(progress)
+library(ggeffects)
+plant.species <- sti.tmax.df %>%
+  pull(species)
+
+# Test with a single species
+# species <- species[20]
+
+# This will take 2-5 minutes to run
+pb <- progress_bar$new(total = length(plant.species),
+                       format = "  processing [:bar] :percent eta: :eta",)
+pb$tick(0)
+jackknife.allspp.df <- foreach(i = 1:length(plant.species),
+                       .combine = "bind_rows") %do% {
+  pb$tick()
+  # print(species[i])
+  spp <- plant.species[i] # Define species omitted
+  # print(spp)
+  
+  # Remove plant species i from precursor dataframe
+  df1 <- bmbl.plant.df %>%
+    # filter(flw_metric == "species.visit.list") %>%
+    left_join(sti.tmax.df %>%
+                dplyr::select(-n_records),
+              by = c("plant_species" = "species")) %>%
+    filter(!is.na(sti)) %>%
+    filter(plant_species != spp)
+  
+  # Recalculate CTI without plant species i
+  df2 <- df1 %>%
+    group_by(year, species, plant_species, sti) %>%
+    summarise(spp.abun = sum(flwr_count_raw),
+              spp.abun.wt = sum(flwr_count_weighted)) %>%
+    group_by(year, species) %>%
+    summarise(cti_num = sum((spp.abun * sti), na.rm = TRUE),
+              cti_den = sum(spp.abun, na.rm = TRUE),
+              cti_abun = cti_num / cti_den,
+              cti_num_wt = sum((spp.abun.wt * sti), na.rm = TRUE),
+              cti_den_wt = sum(spp.abun.wt, na.rm = TRUE),
+              cti_abun_wt = cti_num_wt / cti_den_wt)
+  
+  # Append temperature anomalies, snow melt date
+  df3 <- df2 %>%
+    # filter(year != 1974) %>%
+    # filter(species != "insularis") %>%
+    # filter(model == "tmax") %>%
+    mutate(plant_species = spp,
+           species = factor(species, ordered = FALSE)) %>%
+    left_join(rmbl.anoms.df,
+              by = "year") %>%
+    left_join(snow.df,
+              by = "year")
+  
+  model.df <- nest(ungroup(df3),
+                   .by = c(plant_species),
+                   model_data = everything())
+    
+  
+  # Fit jackknife model
+  end.df <- model.df %>%
+    # mutate(plant_species = spp) %>%
+    mutate(jackknife_fit = map(model_data,
+                               ~ gamm(cti_abun_wt ~  
+                                        s(year,
+                                          bs = "tp",
+                                          k = 5,
+                                          m = 2) +
+                                        s(year, 
+                                          bs = "tp",
+                                          by = species,
+                                          k = 8,
+                                          m = 1) +
+                                        s(anom,
+                                          # bs = "tp",
+                                          # by = species,
+                                          k = 5) +
+                                        s(snowmelt.doy,
+                                          bs = "tp",
+                                          # by = species,
+                                          k = 5) +
+                                        s(species,
+                                          bs = "re",
+                                          k = 12),
+                                      method = "REML",
+                                      correlation = corAR1(),
+                                      na.action = na.omit,
+                                      # family = Gamma(link = "log"),
+                                      data = .x)),
+           delta_df = map(jackknife_fit,
+                          ~ as_tibble(predict_response(.x,
+                                                       terms = c("species",
+                                                                 "year[all]",
+                                                                 "snowmelt.doy[mean]",
+                                                                 "anom[mean]"))) %>%
+                            mutate(year = as.numeric(as.character(group))) %>%
+                            rename(bombus_species_jack = x) %>%
+                            group_by(bombus_species_jack) %>%
+                            # mutate(bombus_species = "bifarius") %>%
+                            # arrange(year) %>%
+                            mutate(jack_first_cti = first(predicted),
+                                   jack_last_cti = last(predicted),
+                                   jack_delta_cti = jack_last_cti - jack_first_cti) %>%
+                            select(bombus_species_jack, jack_delta_cti) %>%
+                            slice_tail())) %>%
+    unnest(delta_df) %>%
+    bind_cols(cti.spp.plot.df %>%
+                filter(caste == "workers" & sti_metric == "tmax") %>%
+                rename(year = group,
+                       bombus_species_global = x) %>%
+                group_by(bombus_species_global) %>%
+             arrange(year, .by_group = TRUE) %>%
+             mutate(global_first_cti = first(predicted),
+                    global_last_cti = last(predicted),
+                    global_delta_cti = global_last_cti - global_first_cti) %>%
+             select(bombus_species_global,
+                    global_delta_cti) %>%
+             slice_tail()) %>%
+    mutate(percent_diff = (jack_delta_cti - global_delta_cti) / abs(global_delta_cti),
+           abs_diff = global_delta_cti - jack_delta_cti) %>%
+    select(plant_species, everything())
+}
+
+abun.contr.gg <- jackknife.allspp.df %>% 
+  ungroup() %>%
+  # slice_tail(by = c(plant_species, bombus_species)) %>%
+  # filter(mean_abs_diff >= 0.4 | mean_abs_diff <= 0.1) %>%
+  group_by(bombus_species_jack) %>%
+  filter(dense_rank(abs_diff) <= 3 | dense_rank(desc(abs_diff)) <= 3) %>%
+  # mutate(commonness2 = commonness / max(commonness)) %>%
+  mutate(plus_minus = case_when(abs_diff > 0 ~ "positive",
+                                abs_diff < 0 ~ "negative"),
+         plant_species = tidytext::reorder_within(plant_species, abs_diff, bombus_species_jack)) %>%
+  ggplot() +
+  # geom_jitter(data = spp.contr.df,
+  #             mapping = aes(x = species,
+  #                           y = abs_diff,
+  #                           color = warm_cool_bygrid),
+  #             alpha = 0.01) +
+  geom_hline(yintercept = 0,
+             linetype = "dashed") +
+  # geom_segment(mapping = aes(y = 0, 
+  #                            x = plant_species, 
+  #                            yend = abs_diff, 
+  #                            xend = plant_species,
+  #                            color = plus_minus)) +
+  geom_point(mapping = aes(x = plant_species,
+                                y = abs_diff,
+                                # ymax = upper_ci,
+                                # ymin = lower_ci,
+                                color = plus_minus
+                                # size = commonness2
+                                ),
+                  size = 3) +
+  # scale_size_area(
+  #   max_size = 3,
+  #   breaks = c(0.25,0.5,0.75,1),
+  #   # labels = c("0","5","10","20","25+"),
+  #   guide = "legend",
+  #   limits = c(0, 1)
+  #   # oob = scales::squish
+  # ) +
+  ylab("Mean absolute difference in CTI (°C)") +
+  xlab("") +
+  # scale_y_continuous(limits = c(-1, 2), breaks = c(-1, 0, 1, 2)) +
+  upstartr::scale_x_reordered() +
+  facet_wrap(~ bombus_species_jack, scales = "free_y") +
+  scale_color_manual(values = c("#A6D8EDFF", "tomato")) +
+  coord_flip() +
+  theme_rmbl() +
+  theme(legend.position = "none")
+abun.contr.gg
+beepr::beep()
+```
+
+## Jackknife function (model by bumble bee species)
+```{r jacknife-function2_delta-r2}
+library(progress)
+library(ggeffects)
+plant.species <- sti.tmax.df %>%
+  pull(species)
+
+# Test with a single species
+# species <- species[20]
+
+# This will take 2-5 minutes to run
+pb <- progress_bar$new(total = length(plant.species),
+                       format = "  processing [:bar] :percent eta: :eta",)
+pb$tick(0)
+jackknife.byspp.df <- foreach(i = 1:length(plant.species),
+                       .combine = "bind_rows") %do% {
+  pb$tick()
+  # print(species[i])
+  spp <- plant.species[i] # Define species omitted
+  print(spp)
+  
+  # Remove plant species i from precursor dataframe
+  df1 <- bmbl.plant.df %>%
+    # filter(flw_metric == "species.visit.list") %>%
+    left_join(sti.tmax.df %>%
+                dplyr::select(-n_records),
+              by = c("plant_species" = "species")) %>%
+    filter(!is.na(sti)) %>%
+    filter(plant_species != spp)
+  
+  # Recalculate CTI without plant species i
+  df2 <- df1 %>%
+    group_by(year, species, plant_species, sti) %>%
+    summarise(spp.abun = sum(flwr_count_raw),
+              spp.abun.wt = sum(flwr_count_weighted)) %>%
+    group_by(year, species) %>%
+    summarise(cti_num = sum((spp.abun * sti), na.rm = TRUE),
+              cti_den = sum(spp.abun, na.rm = TRUE),
+              cti_abun = cti_num / cti_den,
+              cti_num_wt = sum((spp.abun.wt * sti), na.rm = TRUE),
+              cti_den_wt = sum(spp.abun.wt, na.rm = TRUE),
+              cti_abun_wt = cti_num_wt / cti_den_wt)
+  
+  # Append temperature anomalies, snow melt date
+  df3 <- df2 %>%
+    # filter(year != 1974) %>%
+    # filter(species != "insularis") %>%
+    # filter(model == "tmax") %>%
+    mutate(species = factor(species, ordered = FALSE)) %>%
+    left_join(rmbl.anoms.df,
+              by = "year") %>%
+    left_join(snow.df,
+              by = "year")
+  
+  model.df <- nest(ungroup(df3),
+                   .by = c(species),
+                   model_data = everything()) %>%
+    filter(!is.na(species))
+    
+  
+  # Fit jackknife model
+  end.df <- model.df %>%
+    mutate(plant_species = spp) %>%
+    mutate(jackknife_fit = map(model_data,
+                               ~ gamm(cti_abun_wt ~  
+                                        s(year,
+                                          bs = "tp",
+                                          k = 8,
+                                          m = 1) +
+                                        # s(year, 
+                                        #   bs = "tp",
+                                        #   by = species,
+                                        #   k = 8,
+                                        #   m = 1) +
+                                        s(anom,
+                                          bs = "tp",
+                                          # by = species,
+                                          k = 5) +
+                                        s(snowmelt.doy,
+                                          bs = "tp",
+                                          # by = species,
+                                          k = 5),
+                                      # s(species,
+                                      #   bs = "re",
+                                      #   k = 12),
+                                      method = "REML",
+                                      correlation = corAR1(),
+                                      na.action = na.omit,
+                                      # family = Gamma(link = "log"),
+                                      data = .x)),
+           delta_df = map(jackknife_fit,
+                          ~ as_tibble(predict_response(.x,
+                                                       terms = c(# "species",
+                                                         "year[all]",
+                                                         "snowmelt.doy[mean]",
+                                                         "anom[mean]"))) %>%
+                            # mutate(year = as.numeric(as.character(group))) %>%
+                            rename(year = x) %>%
+                            # group_by(bombus_species) %>%
+                            # mutate(bombus_species = "bifarius") %>%
+                            arrange(year) %>%
+                            mutate(jack_first_cti = first(predicted),
+                                   jack_last_cti = last(predicted),
+                                   jack_delta_cti = jack_last_cti - jack_first_cti) %>%
+                            select(jack_delta_cti) %>%
+                            slice_tail())) %>%
+    
+    unnest(delta_df) %>%
+    bind_cols(cti.spp.plot.df %>%
+                filter(caste == "workers" & sti_metric == "tmax") %>%
+                rename(year = group,
+                       bombus_species = x) %>%
+                group_by(bombus_species) %>%
+             arrange(year, .by_group = TRUE) %>%
+             mutate(global_first_cti = first(predicted),
+                    global_last_cti = last(predicted),
+                    global_delta_cti = global_last_cti - global_first_cti) %>%
+             select(bombus_species,
+                    global_delta_cti) %>%
+             slice_tail()) %>%
+    # bind_cols(tmax.gam.spp.plot.df %>%
+    #          rename(year = x,
+    #                 bombus_species = group_col) %>%
+    #          # filter(bombus_species == "bifarius") %>%
+    #          group_by(bombus_species) %>%
+    #          arrange(year, .by_group = TRUE) %>%
+    #          mutate(global_first_cti = first(predicted),
+    #                 global_last_cti = last(predicted),
+    #                 global_delta_cti = global_last_cti - global_first_cti) %>%
+    #          select(bombus_species,
+    #                 global_delta_cti) %>%
+    #          slice_tail()) %>%
+    mutate(percent_diff = (jack_delta_cti - global_delta_cti) / abs(global_delta_cti),
+           abs_diff = global_delta_cti - jack_delta_cti,
+           plant_species = spp) %>%
+    select(plant_species, everything())
+}
+beepr::beep()
+
+abun.contr.gg <- jackknife.byspp.df %>% 
+  ungroup() %>%
+  # slice_tail(by = c(plant_species, bombus_species)) %>%
+  # filter(mean_abs_diff >= 0.4 | mean_abs_diff <= 0.1) %>%
+  group_by(bombus_species) %>%
+  filter(dense_rank(abs_diff) <= 3 | dense_rank(desc(abs_diff)) <= 3) %>%
+  # mutate(commonness2 = commonness / max(commonness)) %>%
+  mutate(plus_minus = case_when(abs_diff > 0 ~ "positive",
+                                abs_diff < 0 ~ "negative"),
+         plant_species = tidytext::reorder_within(plant_species, abs_diff, bombus_species)) %>%
+  ggplot() +
+  # geom_jitter(data = spp.contr.df,
+  #             mapping = aes(x = species,
+  #                           y = abs_diff,
+  #                           color = warm_cool_bygrid),
+  #             alpha = 0.01) +
+  geom_hline(yintercept = 0,
+             linetype = "dashed") +
+  # geom_segment(mapping = aes(y = 0, 
+  #                            x = plant_species, 
+  #                            yend = abs_diff, 
+  #                            xend = plant_species,
+  #                            color = plus_minus)) +
+  geom_point(mapping = aes(x = plant_species,
+                                y = abs_diff,
+                                # ymax = upper_ci,
+                                # ymin = lower_ci,
+                                color = plus_minus
+                                # size = commonness2
+                                ),
+                  size = 3) +
+  # scale_size_area(
+  #   max_size = 3,
+  #   breaks = c(0.25,0.5,0.75,1),
+  #   # labels = c("0","5","10","20","25+"),
+  #   guide = "legend",
+  #   limits = c(0, 1)
+  #   # oob = scales::squish
+  # ) +
+  ylab("Mean absolute difference in CTI (°C)") +
+  xlab("") +
+  # scale_y_continuous(limits = c(-1, 2), breaks = c(-1, 0, 1, 2)) +
+  upstartr::scale_x_reordered() +
+  facet_wrap(~ bombus_species, scales = "free_y") +
+  scale_color_manual(values = c("#A6D8EDFF", "tomato")) +
+  coord_flip() +
+  theme_rmbl() +
+  theme(legend.position = "none")
+abun.contr.gg
+```

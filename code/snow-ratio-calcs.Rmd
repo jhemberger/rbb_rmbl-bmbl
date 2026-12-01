@@ -1,0 +1,515 @@
+---
+title: "RMBL BMBL: exploring the indirect consequences of a warming climate on bumble bees"
+subtitle: "Snow projection correction"
+date: "`r format(Sys.time(), '%B %d, %Y')`"
+output: html_notebook
+---
+
+**Name:** Jeremy Hemberger
+**Email:** j.a.hemberg@gmail.com
+**Institution:** University of Minnesota | Department of Entomology
+
+
+# DATA
+Acquire ClimateNA data
+1. multilocation (using RMBL location of: 38.95850, -106.98770 @ 2915m) and future time series for 13 GCM ensemble from 2011-2100 of Annual and Seasonal variables
+2. focus on PAS and tmin_wt (mean minimum winter temperature)
+
+Acquire snow ratio data: https://bouldercast.com/forecasting-101-what-are-snow-to-liquid-ratios-and-why-do-we-care/
+1. Use mean temp vs snow ratio data from BoulderCast during winter months to extract data and fit a basic GAM to be able to predict snow ratio from mean minimum winter temperature
+
+```{r}
+climatena.files <- list.files("../data/climate-data/climateNA-projections/",
+                              pattern = "\\.csv$",
+                              full.names = TRUE)
+climatena.df <- read_csv(climatena.files, id = "file_source") %>%
+  clean_names() %>%
+  mutate(ssp = str_extract(file_source, "(?<=_)ssp\\d+(?=_)")) %>%
+  select(ssp, everything()) %>%
+  mutate(ssp = replace_na(ssp, replace = "historical"),
+         norm = 22.20257, # append normal from 1960-2000
+         tmax_sm_anom = tmax_sm - norm)
+
+snow.ratio.df <- read_csv("../data/climate-data/snow-ratio_boulder-mean.csv") %>%
+  clean_names() %>%
+  mutate(low_temp_c = ((low_temp_f - 32) * 5/9 ))
+
+snow.ratio.all.df <- read_csv("../data/climate-data/snow-ratio_boulder-all.csv") %>%
+  rename(low_temp_f = x, snow_ratio = y) %>%
+  mutate(low_temp_c = ((low_temp_f - 32) * 5/9 ),
+         low_temp_c_rnd = (round(low_temp_c, digits = 0)),
+         low_temp_c_fct = factor(low_temp_c_rnd))
+
+climatena.snow.df <- climatena.df %>%
+  select(ssp, file_source, year, latitude, longitude, elevation, tmax_sm, norm, tmax_sm_anom, tmin_wt, pas)
+```
+
+# MODEL
+```{r}
+sr.m1 <- gam(snow_ratio ~ s(low_temp_c, bs = "tp", k = 5),
+             data = snow.ratio.df,
+             method = "REML",
+             family = gaussian())
+summary(sr.m1)
+gam.check(sr.m1)
+gratia::draw(sr.m1)
+
+snow.ratio.df %>%
+  ggplot(mapping = aes(x = low_temp_c,
+                       y = snow_ratio)) +
+  geom_point() +
+  geom_smooth(method = "gam") +
+  theme_rmbl()
+
+plot_model(sr.m1, type = "pred", terms = "low_temp_c")
+marginaleffects::plot_predictions(sr.m1, condition = c("low_temp_c"))
+
+# append predictions of snow ratio based on tmin_wt temperatures
+# Adding normal noise with standard deviation based on data SD
+climatena.predict.df <- climatena.snow.df %>%
+  mutate(predicted_snow_ratio = predict.gam(sr.m1, 
+                                            newdata = climatena.snow.df %>%
+                                              mutate(low_temp_c = tmin_wt) %>%
+                                              select(low_temp_c)),
+         predicted_snow_cm = (pas * predicted_snow_ratio) / 10)  %>%
+  filter(ssp != "historical") %>%
+  filter(year >= 2025) %>%
+  # Add noise
+  mutate(predicted_snow_cm_noise = 
+           predicted_snow_cm +  
+           rnorm(length(.), 
+                 mean = 0, 
+                 sd = sd(snow2.df$total_snow)),
+                 # sd = sd(predicted_snow_cm) * 1.5),
+         tmax_sm_anom_noise = 
+           tmax_sm_anom +  
+           rnorm(length(.), 
+                 mean = 0, 
+                 sd = sd(rmbl.anoms.df$anom)))
+                 # sd = sd(tmax_sm_anom) * 0.5))
+```
+
+# PLOT
+```{r}
+snow2.df %>%
+  bind_cols(read_csv("../data/climate-data/snow-water.csv") %>%
+              select(total_snow_water)) %>%
+  ggplot(mapping = aes(x = year,
+                       y = total_snow)) +
+  geom_point() +
+  geom_smooth(method = "gam") +
+  theme_rmbl()
+
+snow2.df %>%
+  ggplot() +
+  geom_density(mapping = aes(x = total_snow)) +
+  theme_rmbl()
+
+
+snowwater.df %>%
+  ggplot() +
+  geom_point(mapping = aes(x = year,
+                           y = snow_percent_water)) +
+  geom_smooth(mapping = aes(x = year,
+                            y = snow_percent_water)) +
+  theme_rmbl()
+
+
+snow.ratio.all.df %>%
+  filter(low_temp_c_rnd >= -16) %>%
+  ggplot(mapping = aes(x = snow_ratio,
+                       y = low_temp_c_fct,
+                       fill = stat(x))) +
+  ggridges::geom_density_ridges_gradient(scale = 2) +
+  scale_fill_viridis_c(option = "mako",
+                       name = "Snow ratio (water:snow)",
+                       direction = -1) +
+  xlab("Snow ratio") +
+  ylab("Minimum temperature (°C)") +
+  # coord_flip() +
+  theme_rmbl() +
+  theme(legend.position = "right", legend.direction = "vertical")
+
+climatena.predict.df %>%
+  bind_rows(bind_rows(replicate(4, snow2.df, simplify = FALSE),
+                      .id = "ssp") %>%
+              mutate(ssp = case_when(ssp == 1 ~ "ssp126",
+                                     ssp == 2 ~ "ssp245",
+                                     ssp == 3 ~ "ssp370",
+                                     ssp == 4 ~ "ssp585")) %>%
+              select(ssp, year, predicted_snow_cm_noise = total_snow)) %>%
+  ggplot(mapping = aes(x = year,
+                       y = predicted_snow_cm_noise,
+                       color = ssp,
+                       fill = ssp)) +
+  # geom_smooth(data = snow2.df,
+  #            mapping = aes(x = year,
+  #                          y = total_snow), 
+  #            inherit.aes = FALSE,
+  #            color = "tomato",
+  #            color = "tomato",
+  #            method = "gam") + 
+  geom_smooth(method = "gam") + 
+  geom_point() +
+  geom_point(data = snow2.df,
+             mapping = aes(x = year,
+                           y = total_snow),
+             inherit.aes = FALSE,
+             shape = 5,
+             color = "tomato") +
+  geom_point(mapping = aes(x = year,
+                           y = predicted_snow_cm),
+             color = "tomato",
+             inherit.aes = FALSE,
+             shape = 4) +
+  facet_wrap(~ ssp) +
+  scale_fill_paletteer_d("futurevisions::europa") +
+  scale_color_paletteer_d("futurevisions::europa") +
+  theme_rmbl()
+
+predict.df %>%
+  ggplot(mapping = aes(x = year,
+                       y = anom,
+                       color = ssp,
+                       fill = ssp)) +
+  geom_point() +
+  geom_smooth() +
+  facet_wrap(~ ssp) +
+  theme_rmbl()
+
+```
+
+
+# climateNA documentation/help:
+__________________________________________
+ClimateNA v7.60
+A program to generate climate normal, annual, seasonal and monthly data for historical and future periods in North America
+
+Tongli Wang
+Centre for Forest Conservation Genetics
+Department of Forest Sciences, University of British Columbia
+
+Colin Mahony and Dave Spittlehouse
+BC Ministry of Forests, Lands, Natural Resource Operations and Rural Development
+
+Andreas Hamann
+Department of Renewable Resources, University of Alberta
+
+
+
+April 25, 2026
+
+Contact: tongli.wang@ubc.ca
+__________________________________________
+
+
+
+About this program 
+ClimateNA is a standalone MS WindowsÒ software application (Wang et al. 2016) that extracts and downscales gridded (4 x 4 km) monthly climate data for the reference normal period (1961-1990) from PRISM (Daly et al. 2008) and WorldClim (Hijmans et al. 2005) to scale-free point locations. It also calculates many (>200) monthly, seasonal and annual climate variables. The downscaling is achieved through a combination of bilinear interpolation and dynamic local elevational adjustment. ClimateNA also uses the scale-free data as a baseline to downscale historical and future climate variables for individual years and periods between 1901 and 2100. A time-series function is available to generate climate variables for multiple locations and multiple years. 
+The program can read and output comma-delimitated spreadsheet (CSV) files. It (since v6.00) can also directly read digital elevation model (DEM) raster (ASC) files and output climate variables in raster format for mapping. The spatial resolution of the raster files is up to user’s preference. The program (since v7.20) supports command line operations and can be called by other programs, such R or Python. The coverage of the program is shown in Figure 1. 
+
+
+Figure 1. The coverage of ClimateNA. The extent of the coverage: longitude = -179.167 ~ -52.625°; latitude = 14.453 ~ 83.203°.
+Data sources
+Baseline data
+The monthly baseline data for 1961-1990 normals were compiled from the following sources and unified at 4 x 4 km spatial resolution:
+1.	British Columbia: PRISM at 800 x 800 m from Pacific Climate Impact Consortium;
+2.	Parries provinces: PRISM at 4 x 4 km from the PRISM Climate Group (http://www.prism.oregonstate.edu/);
+3.	United States: PRISM at 800 x 800 m from the PRISM Climate Group (Daly et al. 2008);
+4.	The rest: WorldClim (Hijmans et al. 2005); 
+5.  The monthly solar radiation data (1948-2010) were provided by Dr. Robbie Hember at University of British Columbia.
+
+Historical data
+Historical monthly data were developed by ourselves and replaced the data from Climate Research Unit (CRU ts4.01) (Harris et al. 2014), which were used in previous versions, for improved accuracies. The data are at the spatial resolution is 0.5 x 0.5°. 
+
+Future climate data
+The future climate projections were selected from the General Circulation Models (GCMs) of the Coupled Model Intercomparison Project (CMIP6) to be included in IPCC sixth assessment report (AR6). The new set of emissions scenarios from CMIP6, called “Shared Socioeconomic Pathways” (SSPs), included SSP126, SSP245, SSP460, SSP370 and SSP585. As of December 2020, there were 44 global climate models contributing to the CMIP6 ScenarioMIP project. We selected a subset of 13 of these models for ClimateBC/NA based on the following criteria: 
+1. Minimum of 3 historical runs available; 
+2. Tmin and Tmax available for all runs;
+3. At least one run for each of the four main SSP marker scenarios;
+4. One model per institution;
+5. No closely related models, based on Fig. 5 in [Brunner et al. 2020]  
+   (https://esd.copernicus.org/articles/11/995/2020/esd-11-995-2020.html); and 
+6. No large biases over BC (resulted in only one exclusion: AWI-CM-1-1-MR). A tool to visualize and compare the projections of this ensemble is available for British Columbia at https://bcgov-env.shinyapps.io/cmip6-BC/.
+
+We included three normal periods (2011-2040, 2041-2070, and 2071-2100) and five 20-year periods (2001-2020, 2021-2040, 2041-2060, 2061-2080, and 2081-2100). When multiple runs are available for each GCM, an average was taken over the available (up to 10) runs. Ensembles among the 13 GCMs are also available. Time-series of monthly projections for individual years are available for the period 2011-2100 with all the 13-GCM ensembles and 10 individual GCMs. 
+
+To address the “too hot” issues of some GCM projections, 8-GCM ensembles have been added for 30-year (normal) and 20-year averages, and annual periods. These new ensembles are generated from 8 GCMs that are within the IPCC's latest assessment of the “very likely” range of Earth's equilibrium climate sensitivity (ECS). Please click here for details.
+
+Paleoclimate data
+Monthly paleoclimate data were not available yet from CMIP6. 
+
+How to add climate data from additional GCMs
+The coordinate file “ClimateNA_GCM_coord_vID.csv” included in the “Reference” folder can be used as a template to add additional GCM data to the package by users. After the monthly climate data are added to the template, remove the first three columns and save it to the GCMdat folder with the extension name “.gcm”. This applies to GCM time series data as well.
+
+
+Climate variables predicted
+1) Annual variables:
+Directly calculated annual variables:
+MAT	 	mean annual temperature (°C),
+MWMT 	mean warmest month temperature (°C),
+MCMT  	mean coldest month temperature (°C),
+TD 		temperature difference between MWMT and MCMT, or continentality (°C),
+MAP 		mean annual precipitation (mm),
+MSP 		May to September precipitation (mm),
+AHM  	annual heat-moisture index (MAT+10)/(MAP/1000))
+SHM 	 	summer heat-moisture index ((MWMT)/(MSP/1000))
+	
+Derived annual variables:
+DD_0 (DD<0)	 	degree-days below 0°C, chilling degree-days
+DD5 (DD>5)	 	degree-days above 5°C, growing degree-days
+DD_18 (DD<18)	degree-days below 18°C, heating degree-days
+DD18 (DD>18)	degree-days above 18°C, cooling degree-days
+NFFD		the number of frost-free days
+FFP		frost-free period
+bFFP		the day of the year on which FFP begins
+eFFP		the day of the year on which FFP ends
+PAS	precipitation as snow (mm). For individual years, it covers the period between August in the previous year and July in the current year.
+EMT		extreme minimum temperature over 30 years
+EXT		extreme maximum temperature over 30 years
+Eref		Hargreaves reference evaporation (mm)
+CMD		Hargreaves climatic moisture deficit (mm)
+rsds		mean annual solar radiation (MJ m‐2 d‐1)
+RH		mean annual relative humidity (%)
+CMI		Hogg’s climate moisture index (mm)
+DD1040 (10<DD<40)	   degree-days above 10°C and below 40°C
+
+2) Seasonal variables:
+Winter (_wt): Dec (prev. yr for an individual year) - Feb for annual, Jan, Feb, Dec for normals
+Spring (_sp): March, April and May
+Summer (_sm): June, July and August
+Autumn (_at): September, October and November 
+
+Directly calculated seasonal variables:
+Tave_wt	winter mean temperature (°C)
+Tave_sp	spring mean temperature (°C)
+Tave_sm	summer mean temperature (°C)
+Tave_at	autumn mean temperature (°C)
+
+Tmax_wt	winter mean maximum temperature (°C)
+Tmax_sp	spring mean maximum temperature (°C)
+Tmax_sm	summer mean maximum temperature (°C)
+Tmax_at	autumn mean maximum temperature (°C)
+
+Tmin_wt	winter mean minimum temperature (°C)
+Tmin_sp	spring mean minimum temperature (°C)
+Tmin_sm	summer mean minimum temperature (°C)
+Tmin_at	autumn mean minimum temperature (°C)
+
+PPT_wt	winter precipitation (mm)
+PPT_sp	spring precipitation (mm) 
+PPT_sm	summer precipitation (mm) 
+PPT_at		autumn precipitation (mm)
+
+rsds_wt	winter solar radiation (MJ m‐2 d‐1)
+rsds_sp	spring solar radiation (MJ m‐2 d‐1)
+rsds_sm	summer solar radiation (MJ m‐2 d‐1)
+rsds_at	autumn solar radiation (MJ m‐2 d‐1)
+
+Derived seasonal variables:
+DD_0_wt	winter degree-days below 0°C
+DD_0_sp	spring degree-days below 0°C
+DD_0_sm	summer degree-days below 0°C
+DD_0_at	autumn degree-days below 0°C
+
+DD5_wt	winter degree-days above 5°C
+DD5_sp	spring degree-days above 5°C
+DD5_sm	summer degree-days above 5°C
+DD5_at	autumn degree-days above 5°C
+
+DD_18_wt	winter degree-days below 18°C
+DD_18_sp	spring degree-days below 18°C
+DD_18_sm	summer degree-days below 18°C
+DD_18_at	autumn degree-days below 18°C
+
+DD18_wt	winter degree-days above 18°C
+DD18_sp	spring degree-days above 18°C
+DD18_sm	summer degree-days above 18°C
+DD18_at	autumn degree-days above 18°C
+
+NFFD_wt 	winter number of frost-free days
+NFFD_sp 	spring number of frost-free days
+NFFD_sm 	summer number of frost-free days
+NFFD_at 	autumn number of frost-free days
+
+PAS_wt 	winter precipitation as snow (mm)
+PAS_sp 	spring precipitation as snow (mm)
+PAS_sm 	summer precipitation as snow (mm)
+PAS_at 	autumn precipitation as snow (mm)
+
+Eref_wt 	winter Hargreaves reference evaporation (mm)
+Eref_sp 	spring Hargreaves reference evaporation (mm)
+Eref_sm 	summer Hargreaves reference evaporation (mm)
+Eref_at 	autumn Hargreaves reference evaporation (mm)
+
+CMD_wt 	winter Hargreaves climatic moisture deficit (mm)
+CMD_sp 	spring Hargreaves climatic moisture deficit (mm)
+CMD_sm 	summer Hargreaves climatic moisture deficit (mm)
+CMD_at 	autumn Hargreaves climatic moisture deficit (mm)
+
+RH_wt		winter relative humidity (%)
+RH_sp		spring relative humidity (%)
+RH_sm	summer relative humidity (%)
+RH_at		autumn relative humidity (%)
+
+CMI_wt	winter Hogg’s climate moisture index (mm)
+CMI_sp	spring Hogg’s climate moisture index (mm)
+CMI_sm	summer Hogg’s climate moisture index (mm)
+CMI_at	autumn Hogg’s climate moisture index (mm)
+
+
+3) Monthly variables
+Primary monthly variables:
+Tave01 – Tave12 	January - December mean temperatures (°C)
+TMX01 – TMX12 	January - December maximum mean temperatures (°C)
+TMN01 – TMN12 	January - December minimum mean temperatures (°C)
+PPT01 – PPT12  	January - December precipitation (mm)
+rsds01 – rsds12  	January - December solar radiation (MJ m‐2 d‐1)
+
+Derived monthly variables:
+DD_0_01 – DD_0_12   January - December degree-days below 0°C
+DD5_01 – DD5_12     January - December degree-days above 5°C
+DD_18_01 – DD_18_12  	January - December degree-days below 18°C
+DD18_01 – DD18_12    	January - December degree-days above 18°C
+NFFD01 – NFFD12 	    	January - December number of frost-free days
+PAS01 – PAS12 		January – December precipitation as snow (mm)
+Eref01 – Eref12 	January – December Hargreaves reference evaporation (mm)
+CMD01 – CMD12 	January – December Hargreaves climatic moisture deficit (mm)
+RH01 – RH12		January – December relative humidity (%)
+CMI01 – CMI12	January – December Hogg’s climate moisture index (mm)
+
+
+How to install 
+No installation is required. Simply unzip all the files and subfolders into a folder on your hard disk and double-click the file ClimateNA _v6.**.exe”. The program does not on network drives.
+
+How to use
+1) Use the program interactively
+	Latitude and longitude can be entered in either decimal degrees (e.g. Lat: 51.542, Long: 129.333) or degree, minute and second (e.g., 51°30’15”N, 129°15’30’W). Longitude information is accepted either in positive or negative values. Elevation has to be entered in meters, or empty if no elevation data are available. If "Monthly variables", "Seasonal variables" or "All variables" output variables was selected, an additional output sheet appears and annual climate variables are still calculated.
+		Output data can be saved as a text file and imported to spreadsheet file using space-delimitated option.
+
+2) For multi-location process
+·	Most users will have their sample data information in an Excel spreadsheet or in a text file. To make it possible for the program to read this data it must first be modified to a standard format.
+·	Create a spreadsheet with the headers “ID1, ID2, lat, long, el” as shown in the example below. ID1 and ID2 can be “Location”, “Region” or whatever, but they cannot contain “,”. The file must have the title row and all variables in the same order as shown. If you don’t have elevation information or a second ID, you have to put in “.” in the columns. If you have more information columns in your original file, you have to remove them. 
+·	If you use a GPS or GIS software to obtain your location information for many samples latitude values in the western hemisphere will be negative. For convenience, you can use either positive or negative values, and the program will automatically convert the data.
+
+
+
+·	After the spreadsheet is prepared as shown, save it as “comma delimited text file” by choosing “Save as …” from the file menu, and then specifying (*.csv) from the “Save as type …” drop-down menu.
+
+·	You can also directly create a comma delimited text file in any text editor such as Notepad. If there is a missing value, you need to enter a “.” between two commas. 
+
+
+		
+	
+·	Save this text file with a .csv extension by writing out the full file name with extension in parenthesis when saving, e. g. “test.csv” instead of test.csv or test.
+
+·	Now you are ready for processing: Click on   to read your spreadsheet and on  to specify your output file folder and file. Then, click the  button. Climate variable information will be appended as additional columns to your input file. If elevation information is provided the climate variables will be elevation adjusted.
+
+3) For Time Series
+Time Series function works only for the multi-location process. Here are the steps to follow: 
+Select “Time Series” (for historical years) or a future time series in the period section drop box;
+Select a variable category (monthly, seasonal, annual or all variables);
+Input the starting and ending years in the pop-up boxes;
+Specify input and output files, and click the “Calculate TS” button. 
+
+4) Read and output raster map files 
+1.	Have a DEM raster file (*.asc) for the area of interest at the resolution you want. The raster file is required to be in a latitude-longitude projection (WGS84), prepared in ArcGIS or in R (QGIS format is not supported), and please make sure that the ASC file has proper line breaks (Windows format only). Here is the R code to convert a raster in TIF to ASC:
+Library(raster)
+tif <- raster('C:/data/dem.tif')
+NAvalue(tif) <- -9999
+writeRaster(tif, 'C:/data/dem.asc',overwrite=True)
+
+If you use terra package, you need an extra step:
+library(terra)
+tif <- raster('C:/data/dem.tif')
+writeRaster(r, 'dem0.asc',NAflag=-9999,overwrite=TRUE)
+temp <- readLines('dem0.asc')
+write.table(temp,'dem.asc',row.names=F,col.names=F, quote=F)  
+
+2.	Click the “Select input file” button and a file open box will show up.
+3.  Navigate to the folder containing the raster file.
+4.  Select the File type: “asc” as shown in the following screenshot and only asc raster files will show up:
+
+5.  Select an asc input file and click “Open” button.
+6.  Click the “Specify output file” button, and a default folder will show up.
+7.  Click the “Save” button.
+8.  Click the “Start” button, and climate variables in ASCII raster format will be generated.
+9.  Projection: geographic coordinate system, GCS_WGS_1984.
+
+5) Process the raster output files
+The output asc raster files can be directly imported (drag/drop) to ArcGIS or other GIS programs to generate maps. They can also be directly used in R to plot maps using the following code as an example:
+Library(raster)
+mat <- raster('C:/data/mat.asc')
+plot(mat)  
+
+6) Command Line operations
+In CMD prompt, navigate to the directory of the program, and type: 
+ClimateNA_v7.20.exe /Y /Normal_1961_1990.nrm /1_test.csv /test_normal.csv
+
+Where,”
+“/Y” is for annual variables, “/S” for seasonal, “/M” for seasonal, and “/MSY” for all variables.
+“/Normal_1961_1990.nrm” is for period. It can be “/CanESM5_ssp126_2011-2040.gcm” for a future period. “/Year_1901.ann” for historical year, or “/13GCMs_ensemble_ssp126@2011.gcm” for a future year.
+“/1_test.csv” is an example of an input file.
+“/test_normal.csv” is an example of an output file. 
+
+7) Call command line operations in R
+Here is an R code example to call the program in R using system2:
+
+setwd("G:/ClimateNA70/"); # set the ClimateNA root directory as the working directory
+exe <- "ClimateNA_v7.20.exe"
+
+inputFile = '/C:\\ClimateNA_data\\test.csv'
+outputFile = '/C:\\ ClimateNA_data \\test_normal.csv'
+yearPeriod = '/Normal_1961_1990.nrm'
+system2(exe,args= c('/Y', yearPeriod, inputFile, outputFile),wait=True)
+
+dat <- read.csv(' C:/ClimateNA_data/test_normal.csv'); head(dat)
+
+#for raster data ---
+inputFile = '/C:\\ClimateNA_data\\test.asc'
+outputDir = '/C:\\ ClimateNA_data \\test' 
+yearPeriod = '/Normal_1961_1990.nrm'
+system2(exe,args= c('/Y', yearPeriod, inputFile, outputDir) ,wait=True)
+
+
+8) Tutorial videos
+https://www.youtube.com/channel/UC6v_vfKWSZ_o05Ud-yscj7Q/video
+
+
+How to refer
+
+Wang T, Hamann A, Spittlehouse D, Carroll C (2016) Locally Downscaled and Spatially Customizable Climate Data for Historical and Future Periods for North America. PLoS ONE 11(6): e0156720. doi:10.1371/journal.pone.0156720
+
+If future climate data are used, please also refer:
+Mahony, CR, Wang, T; Hamann, A and Cannon, AJ, 2022. A CMIP6 ensemble for downscaled monthly climate normals over North America. International Journal of Climatology 42 (11), 5871-5891 DOI: https://doi.org/10.1002/joc.7566
+
+References
+	
+Wang, T; Hamann, A; Spittlehouse, DL; Carroll, C (2016). Locally Downscaled and Spatially Customizable Climate Data for Historical and Future Periods for North America. PLoS ONE 11(6)
+
+Wang, T; Hamann, A; Spittlehouse, DL; Murdock, TQ (2012). ClimateWNA – High-resolution spatial climate data for western North America. Journal of Applied Meteorology and Climatology 51:16-29.
+
+Wang, T; Hamann, A; Spittlehouse, DL; Aitken, SN (2006). Development of scale-free climate data for western Canada for use in resource management. International Journal of Climatology, 26(3):383-397.
+
+Daly, C; Halbleib, M; Smith, JI; Gibson, WP; Doggett, MK; Taylor, GH; Curtis, J (2008). Physiographically sensitive mapping of temperature and precipitation across the conterminous United States. Int. J. Climatol., 28, 2031–2064.
+
+Harris, I; Jones, PD; Osborn, TJ; Lister, DH (2014), Updated high-resolution grids of monthly climatic observations - the CRU TS3.10 Dataset. International Journal of Climatology, 34: 623-642. 
+
+Hijmans, R. J., S. E. Cameron, J. L. Parra, P. G. Jones, and A. Jarvis. 2005. Very high resolution interpolated climate surfaces for global land areas. International Journal of Climatology 25:1965-1978.
+
+
+```{r}
+library(tidyverse)
+
+# Sample data
+data <- data.frame(id = 1:2, value = c("A", "B"))
+factors <- c("Level1", "Level2", "Level3")
+
+# Repeat dataset for each factor
+result <- crossing(factor_col = factors, data)
+
+# Result will have 2 rows * 3 levels = 6 rows
+print(result)
+
+```
+

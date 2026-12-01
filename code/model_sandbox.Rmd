@@ -1,0 +1,1375 @@
+---
+title: "RMBL BMBL: exploring the indirect consequences of a warming climate on bumble bees"
+subtitle: "Modeling sandbox"
+date: "`r format(Sys.time(), '%B %d, %Y')`"
+output: html_notebook
+---
+
+**Name:** Jeremy Hemberger
+**Email:** j.a.hemberg@gmail.com
+**Institution:** University of Minnesota | Department of Entomology
+
+# 📦 LOAD PACKAGES
+```{r}
+library(terra)
+library(sf)
+# library(qgisprocess)
+# qgis_configure()
+library(rgbif)
+library(RcppRoll)
+library(janitor)
+library(foreach)
+library(tidyverse)
+library(mgcv)
+library(gratia)
+library(sjPlot)
+library(paletteer)
+library(performance)
+library(marginaleffects)
+library(ggeffects)
+library(glmmTMB)
+
+source("../code/theme_ggplot_heatwave.R")
+
+```
+
+# Data
+```{r}
+data <- cti.models.df$cti_calc[[5]] %>%
+  ungroup() %>%
+  left_join(rmbl.anoms.df,
+            by = "year") %>%
+  left_join(snow2.df %>%
+              bind_cols(read_csv("../data/climate-data/snow-water.csv") %>%
+                          select(total_snow_water)) %>%
+              select(winter_year, 
+                     year, 
+                     total_snow, 
+                     total_snow_water,
+                     total_snow_april_1, 
+                     total_snow_may_1, 
+                     snowmelt_doy),
+            by = "year") %>%
+  filter(!is.na(year)) %>%
+  filter(!is.na(anom)) %>%
+  group_by(species) %>%
+  arrange(year, .by_group = TRUE) %>%
+  # mutate(start = row_number() == 1) %>%
+  ungroup() %>%
+  # mutate(year_species = interaction(year, species, drop = TRUE)) %>%
+  # filter(between(year, 1981, 2025)) %>%
+  filter(!year %in% c(1976, 1977, 1980)) %>%
+  filter(species != "insularis") %>%
+  mutate(species = factor(species, ordered = FALSE),
+        # year_lag1 = lag(year, n = 1), 
+         warm_cool = case_when(species %in% c("appositus",
+                                              "californicus",
+                                              "nevadensis",
+                                              "rufocinctus") ~ "warm",
+                               species %in% c("bifarius",
+                                              "flavifrons",
+                                              "mixtus",
+                                              "occidentalis") ~ "cool"),
+         tongue_length = case_when(species %in% c("bifarius",
+                                                  "mixtus",
+                                                  "occidentalis",
+                                                  "rufocinctus") ~ "short",
+                                   species %in% c("appositus",
+                                                  "flavifrons",
+                                                  "nevadensis",
+                                                  "californicus") ~ "long")) %>%
+  mutate(cti_abun_wt_lag1 = lag(cti_abun_wt, n = 1),
+         .by = "species")
+```
+
+# New modeling frameworks
+## Include cool/warm adapted as a term
+```{r}
+m1 <- gam(cti_abun_wt ~  
+            warm_cool + 
+            s(year,
+              bs = "tp",
+              k = 5,
+              m = 2) +
+            s(year, 
+              by = species,
+              bs = "tp",
+              m = 1,
+              k = 10) +
+            s(anom,
+              k = 8,
+              bs = "tp") +
+            s(snowmelt.doy,
+              k = 8,
+              bs = "tp") +
+            s(species,
+              k = 8,
+              bs = "re"),
+          # family = tw(link = "log"),
+          # select = TRUE,
+          method = "REML",
+          # correlation = corARMA(form = ~ year | species, p = 1),
+          na.action = na.omit, 
+          data = data)   
+
+itsadug::check_resid(m1)
+plotResiduals(m1)
+appraise(m1)
+gratia::draw(m1)
+summary(m1)
+gam.check(m1, rep = 100)
+check_autocorrelation(m1)
+acf(residuals(m1),main="raw residual ACF")
+pacf(residuals(m1, type = "pearson"))
+# acf(residuals(m1$lme,type="normalized"),main="standardized residual ACF")
+# pacf(residuals(m1$lme, type = "normalized"))
+plot(m1)
+
+marginaleffects::plot_predictions(m1, condition = "year")
+marginaleffects::plot_predictions(m1, condition = "anom")
+marginaleffects::plot_predictions(m1, 
+                                  condition = c("year", 
+                                                "species", 
+                                                anom = mean),
+                                  draw = T) +
+  facet_wrap(~ species, scales = "free_y")
+test.slopes <- modelbased::estimate_slopes(m1, by = "year", length = 50)
+plot(test.slopes)
+summary(test.slopes)
+
+plot_model(m1, 
+           type = "pred",
+           terms = c("year",
+                     "species",
+                     "anom[mean]",
+                     "snowmelt.doy[mean]"),
+           show.data = T) +
+  facet_wrap(~ group, scales = "free_y")
+```
+
+## Model separately by cool/warm adapted groups
+```{r}
+warm.cool.models.df <- nest(data,
+                            .by = c(warm_cool),
+                            cti_data = everything()) %>%
+  mutate(gamm_fit = map(cti_data,
+                        ~ gam(cti_abun_wt ~  
+                                s(year,
+                                  bs = "tp",
+                                  k = 5,
+                                  m = 2) +
+                                s(year, 
+                                  by = species,
+                                  bs = "tp",
+                                  m = 1,
+                                  k = 10) +
+                                s(anom,
+                                  k = 8,
+                                  bs = "tp") +
+                                s(snowmelt.doy,
+                                  k = 8,
+                                  bs = "tp") +
+                                s(species,
+                                  k = 8,
+                                  bs = "re"),
+                              # family = tw(link = "log"),
+                              # select = TRUE,
+                              method = "REML",
+                              # correlation = corARMA(form = ~ year | species, p = 1),
+                              na.action = na.omit, 
+                              data = .x)),
+         trend_plot_df = map(gamm_fit,
+                             ~ as_tibble(
+                               predict_response(.x, 
+                                                terms = c("year[all]",
+                                                          "anom[mean]",
+                                                          "snowmelt.doy[mean]")))),
+         # trend_plot2_df = map(gamm_fit,
+         #                     ~ as_tibble(
+         #                       predict_response(.x, 
+         #                                        terms = c("anom[all]",
+         #                                                  "year[mean]",
+         #                                                  "snowmelt.doy[mean]")))),
+         trend_byspp_plot_df = map(gamm_fit,
+                                   ~ as_tibble(
+                                     predict_response(.x, 
+                                                      terms = c("species",
+                                                                "year[all]",
+                                                                "anom[mean]",
+                                                                "snowmelt.doy[mean]")))),
+         anom_plot_df = map(gamm_fit,
+                            ~ as_tibble(
+                              predict_response(.x, 
+                                               terms = c("anom",
+                                                         "snowmelt.doy[mean]")))),
+         melt_plot_df = map(gamm_fit,
+                            ~ as_tibble(
+                              predict_response(.x, 
+                                               terms = c("snowmelt.doy",
+                                                         "anom[mean]")))))
+
+# Examine results
+for (i in 1:length(warm.cool.models.df$gamm_fit)) {
+  print(plot_model(warm.cool.models.df$gamm_fit[[i]], 
+             type = "pred",
+             terms = c("year",
+                       "species",
+                       "anom[mean]",
+                       "snowmelt.doy[mean]"),
+             show.data = T) +
+          facet_wrap(~ group, scales = "free_y"))
+}
+
+summary(warm.cool.models.df$gamm_fit[[1]])
+gam.check(warm.cool.models.df$gamm_fit[[1]])
+check_autocorrelation(warm.cool.models.df$gamm_fit[[1]])
+acf(residuals(warm.cool.models.df$gamm_fit[[1]]),main="raw residual ACF")
+pacf(residuals(warm.cool.models.df$gamm_fit[[1]], type = "pearson"))
+
+summary(warm.cool.models.df$gamm_fit[[2]])
+gam.check(warm.cool.models.df$gamm_fit[[2]])
+check_autocorrelation(warm.cool.models.df$gamm_fit[[2]])
+acf(residuals(warm.cool.models.df$gamm_fit[[2]]),main="raw residual ACF")
+pacf(residuals(warm.cool.models.df$gamm_fit[[2]], type = "pearson"))
+```
+
+## Model using snowmelt as primary predictor instead of time
+```{r}
+snow.m1 <- gam(cti_abun_wt ~  
+            s(snowmelt.doy,
+              bs = "tp",
+              k = 5,
+              m = 2) +
+            s(snowmelt.doy, 
+              by = species,
+              bs = "tp",
+              m = 1,
+              k = 10) +
+            s(anom,
+              k = 8,
+              bs = "tp") +
+            s(year,
+              k = 8,
+              bs = "tp") +
+            s(species,
+              k = 8,
+              bs = "re"),
+          # family = tw(link = "log"),
+          # select = TRUE,
+          method = "REML",
+          # correlation = corARMA(form = ~ year | species, p = 1),
+          na.action = na.omit, 
+          data = data)   
+
+# itsadug::check_resid(snow.m1)
+plotResiduals(snow.m1)
+appraise(snow.m1)
+gratia::draw(snow.m1)
+summary(snow.m1)
+gam.check(snow.m1, rep = 100)
+check_autocorrelation(snow.m1)
+acf(residuals(snow.m1),main="raw residual ACF")
+pacf(residuals(snow.m1, type = "pearson"))
+# acf(residuals(m1$lme,type="normalized"),main="standardized residual ACF")
+# pacf(residuals(m1$lme, type = "normalized"))
+plot(snow.m1)
+
+marginaleffects::plot_predictions(snow.m1, condition = "snowmelt.doy")
+marginaleffects::plot_predictions(snow.m1, condition = "year")
+marginaleffects::plot_predictions(snow.m1, condition = "anom")
+marginaleffects::plot_predictions(snow.m1, 
+                                  condition = c("snowmelt.doy", 
+                                                "species", 
+                                                anom = mean,
+                                                year = mean),
+                                  draw = T) +
+  facet_wrap(~ species, scales = "free_y")
+test.slopes <- modelbased::estimate_slopes(snow.m1, by = "year", length = 50)
+plot(test.slopes)
+summary(test.slopes)
+
+plot_model(snow.m1, 
+           type = "pred",
+           terms = c("snowmelt.doy",
+                     "species",
+                     "anom[mean]",
+                     "year[mean]"),
+           show.data = T) +
+  facet_wrap(~ group, scales = "free_y")
+```
+
+## Model using anomaly as primary predictor instead of time
+```{r}
+anom.m1 <- gam(cti_abun_wt ~  
+            s(anom,
+              bs = "tp",
+              k = 3,
+              m = 2) +
+            s(anom, 
+              by = species,
+              bs = "tp",
+              m = 1,
+              k = 6) +
+            s(snowmelt.doy,
+              k = 8,
+              bs = "tp") +
+            # s(year,
+            #   k = 6,
+            #   bs = "tp") +
+            s(species,
+              k = 8,
+              bs = "re") +
+              s(year,
+                bs = "re",
+                k = 6),
+          # family = tw(link = "log"),
+          # select = TRUE,
+          method = "REML",
+          # correlation = corARMA(form = ~ year | species, p = 1),
+          na.action = na.omit, 
+          data = data)   
+
+itsadug::check_resid(anom.m1)
+plotResiduals(anom.m1)
+appraise(anom.m1)
+gratia::draw(anom.m1)
+summary(anom.m1)
+gam.check(anom.m1, rep = 100)
+check_autocorrelation(anom.m1)
+acf(residuals(anom.m1),main="raw residual ACF")
+pacf(residuals(anom.m1, type = "pearson"))
+# acf(residuals(m1$lme,type="normalized"),main="standardized residual ACF")
+# pacf(residuals(m1$lme, type = "normalized"))
+plot(anom.m1)
+
+marginaleffects::plot_predictions(anom.m1, condition = "anom")
+# marginaleffects::plot_predictions(anom.m1, condition = "year")
+marginaleffects::plot_predictions(anom.m1, condition = "snowmelt.doy")
+marginaleffects::plot_predictions(anom.m1, 
+                                  condition = c("anom", 
+                                                "species", 
+                                                snowmelt.doy = mean,
+                                                year = mean),
+                                  draw = T) +
+  facet_wrap(~ species, scales = "free_y")
+test.slopes <- modelbased::estimate_slopes(anom.m1, by = "year", length = 50)
+plot(test.slopes)
+summary(test.slopes)
+
+plot_model(anom.m1, 
+           type = "pred",
+           terms = c("anom",
+                     "species",
+                     "snowmelt.doy[mean]"),
+                     # "year[mean]"),
+           show.data = T) +
+  facet_wrap(~ group, scales = "free_y")
+```
+
+
+## Model by species
+```{r}
+spp.m1 <- gam(cti_abun_wt ~  
+            s(year,
+              bs = "tp",
+              k = 5,
+              m = 2) +
+            # s(year, 
+            #   by = species,
+            #   bs = "tp",
+            #   m = 1,
+            #   k = 10) +
+            s(snowmelt.doy,
+              k = 8,
+              bs = "tp") +
+            s(anom,
+              k = 8,
+              bs = "tp"),
+            # s(species,
+            #   k = 8,
+            #   bs = "re"),
+          # family = tw(link = "log"),
+          # select = TRUE,
+          method = "REML",
+          # correlation = corARMA(form = ~ year | species, p = 1),
+          na.action = na.omit, 
+          data = data %>%
+            filter(species == "bifarius"))   
+
+itsadug::check_resid(spp.m1)
+plotResiduals(spp.m1)
+appraise(spp.m1)
+gratia::draw(spp.m1)
+summary(spp.m1)
+gam.check(spp.m1, rep = 100)
+check_autocorrelation(spp.m1)
+acf(residuals(spp.m1),main="raw residual ACF")
+pacf(residuals(spp.m1, type = "pearson"))
+# acf(residuals(m1$lme,type="normalized"),main="standardized residual ACF")
+# pacf(residuals(m1$lme, type = "normalized"))
+plot(spp.m1)
+
+marginaleffects::plot_predictions(spp.m1, condition = "year")
+marginaleffects::plot_predictions(spp.m1, condition = "anom")
+marginaleffects::plot_predictions(spp.m1, condition = "snowmelt.doy")
+marginaleffects::plot_predictions(spp.m1, 
+                                  condition = c("anom", 
+                                                # "species", 
+                                                snowmelt.doy = mean,
+                                                year = mean),
+                                  draw = T) +
+  facet_wrap(~ species, scales = "free_y")
+test.slopes <- modelbased::estimate_slopes(spp.m1, by = "year", length = 50)
+plot(test.slopes)
+summary(test.slopes)
+
+plot_model(spp.m1, 
+           type = "pred",
+           terms = c("year",
+                     # "species",
+                     "snowmelt.doy[mean]",
+                     "anom[mean]"),
+           show.data = T)
+```
+
+## Model using temp anomaly and snowmelt interaction
+```{r}
+data
+start <- Sys.time()
+st.m1 <- bam(cti_abun_wt ~
+               # species +
+               te(anom, total_snow, bs = "sz", k = 5, m = 2) +
+               te(anom, total_snow, by = species, bs = "sz", k = 10, m = 1) +
+               s(species, bs = "re"),
+             family = Gamma(link = "log"),
+             data = data,
+             method = "fREML",
+             na.action = na.omit)
+
+st.m2 <- bam(cti_abun_wt ~
+               # species +
+               te(anom, total_snow, bs = "sz", k = 5, m = 2) +
+               te(anom, total_snow, by = species, bs = "sz", k = 10, m = 1) +
+               s(cti_abun_wt_lag1, bs = "tp", k = 4) +
+               s(species, bs = "re"),
+             family = gaussian(),
+             data = data,
+             method = "REML",
+             na.action = na.omit)
+
+st.m2.1 <- bam(cti_abun_wt ~
+               # species +
+               te(anom, total_snow, bs = "sz", k = 5, m = 2) +
+               te(anom, total_snow, by = species, bs = "sz", k = 10, m = 1) +
+               s(species, bs = "re"),
+             family = gaussian(),
+             data = data,
+             method = "REML",
+             na.action = na.omit)
+end <- Sys.time()
+print(paste0("Time elapsed: ", (end - start)))
+
+anova(st.m1, st.m2, test = "Chisq")
+AIC(st.m1, st.m2)
+AIC(st.m2, st.m2.1)
+anova(st.m2.1, st.m2, test = "Chisq")
+appraise(st.m1)
+appraise(st.m2)
+
+gratia::draw(st.m2, parametric = T)
+# plot(st.m1)
+summary(st.m1)
+summary(st.m2)
+summary(st.m2.1)
+gam.check(st.m2, rep = 100)
+check_autocorrelation(st.m2)
+acf(residuals(st.m2.1),main="raw residual ACF")
+pacf(residuals(st.m2.1, type = "pearson"))
+
+gratia::draw(st.m2, parametric = T)
+
+marginaleffects::plot_predictions(st.m2, condition = c("year_lag1"))
+marginaleffects::plot_predictions(st.m2, condition = c("anom",
+                                                       "total_snow"))
+marginaleffects::plot_predictions(st.m2, condition = c("anom",
+                                                       "total_snow",
+                                                       "species"))
+
+vis.gam(st.m2, view = c("anom", "total_snow"),
+    theta = 145, n.grid = 100, lwd = 0.4, plot.type = "perspective")
+
+ds <- data_slice(st.m2, 
+                 anom = evenly(anom, n = 100), 
+                 total_snow = evenly(total_snow, n = 100),
+                 species = levels(species),
+                 cti_abun_wt_lag1 = evenly(cti_abun_wt_lag1, n = 10))
+ds2 <- data_slice(st.m2, 
+                 anom = evenly(anom, n = 100), 
+                 total_snow = evenly(total_snow, n = 100))
+
+# predict
+fv <- fitted_values(st.m2, data = ds)
+fv2 <- fitted_values(st.m2, data = ds2)
+
+# exclude points that are too far
+drop <- too_far(ds$anom, ds$total_snow, data$anom, data$total_snow, dist = 0.15)
+fv <- fv |>
+  mutate(.fitted2 = if_else(drop, NA_real_, .fitted))
+
+# summarize temporal progression of temperatures
+ts.df <- data %>%
+  select(year, anom, total_snow) %>%
+  mutate(decade = (year %/% 10) * 10) %>%
+  summarise(anom = mean(anom, na.rm = TRUE),
+            total_snow = mean(total_snow, na.rm = TRUE),
+            .by = c(decade)) %>%
+  bind_rows(climatena.predict.df %>%
+              select(year, tmax_sm_anom_noise, predicted_snow_cm_noise) %>%
+              mutate(decade = (year %/% 10) * 10) %>%
+              summarise(anom = mean(tmax_sm_anom_noise, na.rm = TRUE),
+                        total_snow = mean(predicted_snow_cm_noise, na.rm = TRUE),
+                        .by = c(decade)))
+# then plot
+fv |>
+  filter(species %in% c("appositus", "bifarius")) %>%
+  ggplot() +
+  geom_tile(mapping = aes(x = anom, 
+                          y = total_snow, 
+                          fill = .fitted)) +
+  geom_contour(mapping = aes(x = anom, 
+                             y = total_snow,
+                             z = .fitted, 
+                             fill = NULL), 
+               colour = "gray20") +
+  geom_point(data = ts.df, 
+             aes(x = anom, 
+                 y = total_snow),
+             color = "white",
+             alpha = 0.5,
+             size = 3) +
+  geom_path(data = ts.df,
+            aes(x = anom, 
+                y = total_snow, 
+                fill = NULL),
+            arrow = arrow(type = "closed", length = unit(0.3, "cm"), angle = 20),
+            color = "white",
+            size = 1) +
+  scale_fill_viridis_c(option = "rocket", na.value = NA) +
+  facet_wrap(~ species, scales = "free") +
+  theme_rmbl()
+
+gratia::draw(st.m1, select = "te(anom,total_snow)", contour = FALSE, n = 100)
+```
+
+### Reconstruct CTI time series from model predictions
+```{r}
+# Use only data within historical dataset
+predict.cti.og.df <- broom.mixed::augment(st.m2, data = data) 
+
+# newdata <- expand_grid(year = 1975:2100, 
+#                        species = levels(st.m2$model$species)) %>%
+#   left_join(climatena.predict.df %>%
+#               select(ssp, year, anom = tmax_sm_anom, total_snow = predicted_snow_cm_noise) %>%
+#               bind_rows(data %>%
+#                           select(year, anom, total_snow) %>%
+#                           mutate(ssp = "historical")),
+#             by = "year", relationship = "many-to-many") %>%
+#   mutate(year_lag1 = year - 1)
+predict.cti.og.df %>%
+  ggplot() +
+  geom_point(mapping = aes(x = year,
+                           y = cti_abun_wt,
+                           group = species),
+             color = "goldenrod",
+             alpha = 0.75) +
+  geom_point(mapping = aes(x = year,
+                           y = .fitted),
+             # color = "black",
+             shape = 4) +
+  geom_smooth(mapping = aes(x = year,
+                            y = .fitted),
+              color = "tomato",
+              fill = "tomato",
+              alpha = 0.4,
+              method = "gam",
+              formula = y ~ s(x, bs = "tp", k = 6)) +
+  facet_wrap(~ species, scales = "free_y") +
+  # scale_fill_manual(values = pal) +
+  # scale_color_manual(values = pal) +
+  theme_rmbl()
+
+
+# back- and forecast to entire climateNA dataset
+newdata <- bind_rows(replicate(4, 
+                               data %>%
+                                 select(species, year, anom, total_snow) %>%
+                                 mutate(year_lag1 = year - 1),
+                               simplify = FALSE),
+                     .id = "ssp") %>%
+  mutate(ssp = case_when(ssp == 1 ~ "ssp126",
+                         ssp == 2 ~ "ssp245",
+                         ssp == 3 ~ "ssp370",
+                         ssp == 4 ~ "ssp585"))
+
+  
+years <- tibble(year = 2025:2100)
+species <- levels(st.m2$model$species)
+ssp <- c("ssp126", "ssp245", "ssp370", "ssp585")
+
+newdata2 <- crossing(years, crossing(species, ssp)) %>%
+  left_join(climatena.predict.df %>%
+              select(ssp, year, anom = tmax_sm_anom_noise, total_snow = predicted_snow_cm_noise),
+            by = c("year" = "year", "ssp" = "ssp"), relationship = "many-to-many") %>%
+  mutate(year_lag1 = year - 1)
+
+predict.df <- bind_rows(newdata, newdata2)
+
+predict.cti.df <- broom.mixed::augment(st.m2, newdata = predict.df)
+
+pal <- paletteer_d("MoMAColors::Exter", n = 10)
+pal <- pal[c(3,5,6,9)]
+cti.trend.gg <- predict.cti.df %>%
+  filter(.fitted <= 25) %>%
+  ggplot() +
+  # geom_point(mapping = aes(x = year,
+  #                          y = cti_abun_wt,
+  #                          group = species),
+  #            color = "goldenrod",
+  #            alpha = 0.75) +
+  geom_point(mapping = aes(x = year,
+                           y = .fitted,
+                           color = ssp),
+             # color = "black",
+             shape = 4) +
+  geom_smooth(mapping = aes(x = year,
+                            y = .fitted,
+                            color = ssp,
+                            fill = ssp),
+              # color = "tomato",
+              # fill = "tomato",
+              alpha = 0.4,
+              method = "gam",
+              formula = y ~ s(x, bs = "tp", k = 6)) +
+  facet_wrap(~ species, scales = "free_y") +
+  scale_fill_manual(values = pal) +
+  scale_color_manual(values = pal) +
+  theme_rmbl()
+cti.trend.gg
+```
+
+### Fit model to different scenarios
+```{r}
+cti.m1 <- gam(.fitted ~ 
+                s(year, by = interaction(species, ssp), k = 10) + 
+                # species + 
+                ssp,
+              # correlation = corAR1(form = ~ year | ssp),
+              data = predict.cti.df %>%
+                # filter(.fitted <= 25) %>%
+                mutate(ssp = factor(ssp),
+                       species = factor(species)),
+              method = "REML",
+              family = Tweedie(p=1.5))
+cti.m2 <- gamm(.fitted ~ 
+                te(year, by = interaction(species, ssp), k = 10) + 
+                ssp +
+                species,
+              correlation = corAR1(form = ~ year | interaction(species, ssp)),
+              # correlation = corARMA(p = 4),
+              data = predict.cti.df %>%
+                # filter(.fitted <= 25) %>%
+                mutate(ssp = factor(ssp),
+                       species = factor(species),
+                       year_lag4 = lag(year, n = 4),
+                       group = interaction(ssp, species)),
+              method = "REML",
+              family = Gamma)
+cti.m3 <- gamm(.fitted ~ 
+                 s(year, by = ssp) + 
+                 s(year, species, bs = "fs") +
+                 ssp +
+                 species,
+               correlation = corAR1(form = ~ year | interaction(species, ssp)),
+               # correlation = corARMA(p = 4),
+               data = predict.cti.df %>%
+                 # filter(.fitted <= 25) %>%
+                 mutate(ssp = factor(ssp),
+                        species = factor(species)),
+               method = "REML",
+               family = Gamma)
+
+AIC(cti.m2$lme, cti.m3$lme)
+
+gratia::draw(cti.m1)
+summary(cti.m1)
+gam.check(cti.m1)
+check_autocorrelation(cti.m2)
+acf(residuals(cti.m2$lme, type = "normalized"))
+pacf(residuals(cti.m2$lme, type = "normalized"))
+
+marginaleffects::plot_predictions(cti.m1, condition = c(list(year = seq(1975, 2080, by = 1)),
+                                                        "ssp",
+                                                        "species"))
+
+sjPlot::plot_model(cti.m1, type = "pred", terms = c("year","ssp", "species"))
+
+```
+
+#### Model by species
+```{r}
+forecast.df <- nest(predict.cti.df,
+                    .by = species,
+                    cti.predictions.df = everything()) %>%
+  mutate(gam_fit = map(cti.predictions.df,
+                        ~ gam(.fitted ~ s(year, by = ssp, k = 10) +
+                                ssp,
+                              data = .x %>%
+                                filter(.fitted <= 25) %>%
+                                mutate(ssp = factor(ssp)),
+                              family = Gamma())),
+         gam_plot = map(gam_fit,
+                        ~ tibble(ggplot_build(plot_predictions(.x,
+                                                               condition = c(list(year = seq(1975, 2080, by = 1)),
+                                                                             "ssp")))$plot$data)),
+         post_samples = map2(gam_fit, cti.predictions.df,
+                            ~ posterior_samples(.x, n = 500) %>%
+                              left_join(.y %>%
+                                          rowid_to_column(var = ".row"),
+                                        by = ".row")),
+         post_plot = map2(post_samples, gam_plot,
+                         ~ .x %>%
+                           ggplot() +
+                           geom_point(data = .x %>%
+                                        group_by(ssp) %>%
+                                        distinct(.fitted, .keep_all = T) %>%
+                                        filter(.fitted <= 25),
+                                      mapping = aes(x = year,
+                                                    y = .fitted,
+                                                    color = ssp,
+                                                    fill = ssp),
+                                      shape = 21,
+                                      # color = "gray10",
+                                      # fill = "gray10",
+                                      size = 2.5,
+                                      alpha = 0.3) +
+                           geom_line(mapping = aes(x = year,
+                                                   y = .response,
+                                                   group = interaction(ssp, .draw),
+                                                   color = ssp),
+                                     stat = "smooth", 
+                                     method = "gam",
+                                     # formula = "y ~ s(x, bs = 'tp')",
+                                     alpha = 0.05, 
+                                     size = 0.5) +
+                           geom_line(data = .y,
+                                     mapping = aes(x = year,
+                                                   y = estimate,
+                                                   group = ssp,
+                                                   color = ssp),
+                                     # color = "#f7cf0d",
+                                     size = 1) +
+                           # scale_y_continuous(limits = c(17, 30)) +
+                           xlab("Year") +
+                           ylab("Predicted CTI (°C)") +
+                           scale_y_continuous(labels = scales::label_number(accuracy = 1)) +
+                           scale_fill_paletteer_d("futurevisions::europa", direction = -1) +
+                           scale_color_paletteer_d("futurevisions::europa", direction = -1) +
+                           facet_wrap(~ species, scales = "free_y") +
+                           theme_rmbl() +
+                           theme(legend.position = "none"))) %>%
+  rename_with(~ paste0("forecast_", .))
+
+
+legend_b <- cowplot::get_legend(
+  forecast.df$post_plot[[1]] + 
+    guides(color = guide_legend(nrow = 1)) +
+    theme(legend.position = "bottom")
+)
+
+forecast.df$post_plot[[2]]
+forecast.df$post_samples[[1]]
+for (i in 1:nrow(forecast.df)) {
+  print(forecast.df$post_plot[[i]])
+}
+
+
+
+plot1 <- cowplot::plot_grid(plotlist = forecast.df$forecast_post_plot, nrow = 2)
+cowplot::plot_grid(plot1, legend_b, ncol = 1, rel_heights = c(1, .1))
+beepr::beep()
+
+for (i in 1:nrow(forecast.df)) {
+  print(plot_model(forecast.df$gam_fit[[i]], type = "pred", terms = c("year", "ssp")) +
+          ggtitle(paste(forecast.df$species[[i]])))
+}
+```
+
+##### Plots
+
+```{r}
+models.df <- cti.abun.models.df %>%
+  # select(-abun_dens_plot) %>%
+  left_join(forecast.df,
+            by = c("abun_species" = "forecast_species")) %>%
+  mutate(forecast_abun_gam_df = map2(forecast_post_samples,
+                                     abun_gam_fit,
+                                     ~ .x %>%
+                                       mutate(abun_prediction = predict(.y,
+                                                                        newdata = .x %>%
+                                                                          select(cti_abun_wt = .response) %>%
+                                                                          mutate(site = "Avery.Wash"),
+                                                                        type = "response"))),
+         forecast_abun_glm_df = map2(forecast_post_samples,
+                                     abun_glm_fit,
+                                     ~ .x %>%
+                                       mutate(abun_prediction = predict(.y,
+                                                                        newdata = .x %>%
+                                                                          select(cti_abun_wt = .response) %>%
+                                                                          mutate(site = "Avery.Wash"),
+                                                                        type = "response"))))
+# models.df$forecast_abun_df[[1]]
+bind_rows(models.df$forecast_abun_glm_df) %>%
+  filter(between(year, 1975, 2024)) %>%
+  filter(ssp %in% c("ssp126", "ssp245", "ssp585")) %>%
+  # filter(year >= 2025) %>%
+  ggplot() +
+  geom_line(mapping = aes(x = year,
+                          y = abun_prediction,
+                          group = interaction(ssp, .draw),
+                          linetype = ssp),
+            stat = "smooth", 
+            method = "gam",
+            # formula = "y ~ s(x, bs = 'tp')",
+            alpha = 0.05, 
+            size = 0.5) +
+  # geom_point(data = bind_rows(models.df$abun_data),
+  #            mapping = aes(x = year_t,
+  #                          y = total_workers),
+  #            shape = 4) +
+  scale_y_continuous(labels = scales::label_number(accuracy = 1)) +
+  scale_fill_paletteer_d("futurevisions::europa", direction = -1) +
+  scale_color_paletteer_d("futurevisions::europa", direction = -1) +
+  facet_wrap(~ species, scales = "free_y") +
+  theme_rmbl()
+# beepr::beep()
+
+# two categories
+bind_rows(models.df$forecast_abun_glm_df) %>%
+  # filter(species == "occidentalis") %>%
+  mutate(year_bin = paste0(
+    25 * (year %/% 25), "-",
+    25 * (year %/% 25) + 24),
+    era = case_when(year <= 2000 ~ "historical",
+                    year >= 2025 ~ "future")) %>%
+  filter(!is.na(era)) %>%
+  ggplot() +
+  geom_density(mapping = aes(x = .response,
+                             fill = era,
+                             color = era,
+                             # linetype = ssp,
+                             group = interaction(era, .draw)),
+               # color = "era",
+               size = 0.5) +
+  scale_fill_manual(values = scales::alpha(rev(c("#fcc41d", "#ff695a")), 0.05)) +
+  scale_color_manual(values = scales::alpha(rev(c("#fcc41d", "#ff695a")), 0.05)) +
+  ggnewscale::new_scale_color() +
+  geom_density(mapping = aes(x = .response,
+                             # linetype = ssp,
+                             group = era),
+               color = "white",
+               size = 4) +
+  geom_density(mapping = aes(x = .response,
+                             color = era,
+                             # linetype = ssp,
+                             group = era),
+               size = 1.5) +
+  # scale_y_continuous(labels = scales::label_number(accuracy = 1)) +
+  scale_color_manual(values = rev(c("#fcc41d",
+                               "#ff695a"))) +
+  # scale_fill_paletteer_d("futurevisions::europa", direction = -1) +
+  # scale_color_paletteer_d("futurevisions::europa", direction = -1) +
+  facet_wrap(~ species, scales = "free_y", nrow = 2) +
+  theme_rmbl()
+beepr::beep()
+
+# 25 year bins
+bind_rows(models.df$forecast_abun_glm_df) %>%
+  # filter(species == "occidentalis") %>%
+  mutate(year_bin = paste0(
+    25 * (year %/% 25), "-",
+    25 * (year %/% 25) + 24),
+    era = case_when(year <= 2000 ~ "historical",
+                    year >= 2025 ~ "future")) %>%
+  filter(!is.na(era)) %>%
+  ggplot() +
+  geom_density(mapping = aes(x = .response,
+                             fill = year_bin,
+                             color = year_bin,
+                             # linetype = ssp,
+                             group = interaction(year_bin, .draw)),
+               # color = "era",
+               size = 0.5) +
+  scale_fill_manual(values = scales::alpha(rev(c("#fcc41d", "#ff695a")), 0.05)) +
+  scale_color_manual(values = scales::alpha(rev(c("#fcc41d", "#ff695a")), 0.05)) +
+  ggnewscale::new_scale_color() +
+  geom_density(mapping = aes(x = .response,
+                             # linetype = ssp,
+                             group = year_bin),
+               color = "white",
+               size = 4) +
+  geom_density(mapping = aes(x = .response,
+                             color = year_bin,
+                             # linetype = ssp,
+                             group = year_bin),
+               size = 1.5) +
+  # scale_y_continuous(labels = scales::label_number(accuracy = 1)) +
+  scale_color_manual(values = rev(c("#fcc41d",
+                               "#ff695a"))) +
+  # scale_fill_paletteer_d("futurevisions::europa", direction = -1) +
+  # scale_color_paletteer_d("futurevisions::europa", direction = -1) +
+  facet_wrap(~ species, scales = "free_y", nrow = 2) +
+  theme_rmbl()
+beepr::beep()
+
+
+```
+
+###### Density Plots
+```{r}
+# Buffet CTI
+buffet.cti.dens.gg <- bind_rows(models.df$forecast_abun_glm_df) %>%
+  filter(species == "occidentalis") %>%
+  mutate(year_bin = paste0(
+    25 * (year %/% 25), "-",
+    25 * (year %/% 25) + 24),
+    era = case_when(year < 2015 ~ "past",
+                    between(year, 2015, 2024) ~ "present",
+                    year >= 2025 ~ "future"),
+    era = factor(era, levels = c("past", "present", "future"))) %>%
+  filter(!is.na(era)) %>%
+  mutate(species = factor(species)) %>%
+  ggplot(mapping = aes(x = .response,
+                       y = species,
+                       group = interaction(species, era, .draw),
+                       fill = era)) +
+  ggridges::geom_density_ridges(scale = 2,
+                                color = NA,
+                                alpha = 0.01) +
+  # scale_fill_viridis_c(option = "rocket",
+  #                      name = "CTI (°C)",
+  #                      direction = 1, alpha = 0.75) +
+  scale_fill_manual(values = c("#9dc3da", "#545556", "#b9342f"),
+                       name = "Predicted abundance") +
+  scale_color_manual(values = c("#9dc3da", "#545556", "#b9342f"),
+                       name = "Predicted abundance") +
+  # scale_fill_paletteer_c(palette = "grDevices::Lajolla",
+  #                      name = "CTI (°C)",
+  #                      direction = -1) +
+  xlab("Predicted CTI (°C)") +
+  ylab("Bumble bee species") +
+  # coord_flip() +
+  # facet_wrap(~ year_bin, nrow = 1, ncol = 2) +
+  theme_rmbl() +
+  theme(legend.position = "none", legend.direction = "vertical")
+
+# Bumble bee abundance
+bb.abun.dens.gg <- bind_rows(models.df$forecast_abun_glm_df) %>%
+  filter(species == "occidentalis") %>%
+  mutate(year_bin = paste0(
+    25 * (year %/% 25), "-",
+    25 * (year %/% 25) + 24),
+    era = case_when(year < 2015 ~ "past",
+                    between(year, 2015, 2024) ~ "present",
+                    year >= 2025 ~ "future"),
+    era = factor(era, levels = c("past", "present", "future"))) %>%
+  filter(!is.na(era)) %>%
+  filter(abun_prediction >= 1) %>%
+  mutate(species = factor(species)) %>%
+  ggplot(mapping = aes(x = sqrt(abun_prediction),
+                       y = species,
+                       group = interaction(species, era, .draw),
+                       fill = era)) +
+  ggridges::geom_density_ridges(scale = 2,
+                                # fill = NA,
+                                linewidth = 0.1,
+                                color = NA,
+                                alpha = 0.001) +
+  # scale_fill_viridis_d(option = "rocket",
+  #                      name = "Predicted abundance",
+  #                      direction = 1, alpha = 0.05) +
+  # scale_fill_manual(values = c("#AE6A09", "#F29718", "#FBDA66"),
+  #                      name = "Predicted abundance") +
+  # scale_color_manual(values = c("#AE6A09", "#F29718", "#FBDA66"),
+  #                      name = "Predicted abundance") +
+  scale_fill_manual(values = c("#9dc3da", "#545556", "#b9342f"),
+                       name = "Predicted abundance") +
+  scale_color_manual(values = c("#9dc3da", "#545556", "#b9342f"),
+                       name = "Predicted abundance") +
+  # scale_fill_paletteer_c(palette = "grDevices::Lajolla",
+  #                      name = "CTI (°C)",
+  #                      direction = -1) +
+  xlab("Predicted abundance") +
+  ylab("Bumble bee species") +
+  # coord_flip() +
+  # facet_wrap(~ year_bin, nrow = 1, ncol = 2) +
+  theme_rmbl() +
+  theme(legend.position = "none", legend.direction = "vertical")
+beepr::beep()
+
+buffet.cti.dens.gg
+bb.abun.dens.gg
+beepr::beep()
+
+
+ggsave("../model_plots/buffet-cti-dens.pdf", 
+       buffet.cti.dens.gg,
+       width = 5,
+       height = 6)
+
+ggsave("../model_plots/bb-abun-dens.pdf", 
+       bb.abun.dens.gg,
+       width = 5,
+       height = 6)
+
+
+# Calculate relative abundance
+bind_rows(models.df$forecast_abun_glm_df) %>%
+  left_join(bind_rows(models.df$forecast_abun_glm_df) %>%
+              summarise(total_bees = sum(abun_prediction, na.rm = TRUE),
+                        .by = c(.draw, ssp, year)),
+            by = c(".draw" = ".draw",
+                   "ssp" = "ssp",
+                   "year" = "year")) %>%
+  mutate(rel_abun = abun_prediction / total_bees) %>%
+  mutate(year_bin = paste0(
+    25 * (year %/% 25), "-",
+    25 * (year %/% 25) + 24),
+    era = case_when(year < 2015 ~ "past",
+                    between(year, 2015, 2024) ~ "present",
+                    year >= 2025 ~ "future"),
+    era = factor(era, levels = c("past", "present", "future"))) %>%
+  filter(!is.na(era)) %>%
+  # filter(abun_prediction >= 0) %>%
+  filter(rel_abun >= 0.01) %>%
+  mutate(species = factor(species)) %>%
+  # filter(species == "flavifrons") %>%
+  ggplot(mapping = aes(x = rel_abun,
+                       y = species,
+                       group = interaction(species, era),
+                       # fill = stat(x),
+                       fill = era)) +
+  ggridges::geom_density_ridges(scale = 1.5,
+                                alpha = 0.75) +
+  # scale_fill_viridis_c(option = "rocket",
+  #                      name = "CTI (°C)",
+  #                      direction = 1, alpha = 0.05) +
+  # scale_fill_paletteer_c(palette = "grDevices::Lajolla",
+  #                      name = "Predicted abundance",
+  #                      direction = 1) +
+  xlab("Predicted abundance") +
+  ylab("Bumble bee species") +
+  # coord_flip() +
+  # facet_wrap(~ species, nrow = 2) +
+  theme_rmbl() +
+  theme(legend.position = "right", legend.direction = "vertical")
+```
+
+
+
+###### Density plots 2
+```{r}
+test.df <- bind_rows(models.df$forecast_abun_glm_df) %>%
+  # filter(species == "appositus") %>%
+  mutate(year_bin = paste0(
+    25 * (year %/% 25), "-",
+    25 * (year %/% 25) + 24),
+    era = case_when(year < 2015 ~ "past",
+                    between(year, 2015, 2024) ~ "present",
+                    year >= 2025 ~ "future"),
+    era = factor(era, levels = c("past", "present", "future"))) %>%
+  filter(!is.na(era)) %>%
+  filter(abun_prediction >= 1) %>%
+  mutate(species = factor(species,
+                          levels = c("bifarius",
+                                     "mixtus",
+                                     "occidentalis",
+                                     "rufocinctus",
+                                     "appositus",
+                                     "flavifrons",
+                                     "nevadensis",
+                                     "californicus"))) %>%
+  mutate(median_abun_present = median(abun_prediction, na.rm = TRUE), 
+         .by = c(.draw, ssp, species, era),
+         median_abun_present = case_when(era == "present" ~ paste(median_abun_present),
+                                         era == "past" ~ NA,
+                                         era == "future" ~ NA)) 
+
+test2.df <- test.df %>%
+  left_join(test.df %>% filter(!is.na(median_abun_present)) %>%
+              distinct(median_abun_present, .keep_all = T) %>%
+              select(.draw, ssp, species, era, abun_pres_median = median_abun_present),
+            by = c(".draw" = ".draw", "ssp" = "ssp", "species" = "species")) %>%
+  mutate(abun_pres_median = as.numeric(abun_pres_median)) %>%
+  mutate(abun_diff = abun_prediction - abun_pres_median,
+         perc_abun_diff = (((abun_prediction - abun_pres_median) / abun_pres_median) * 100))
+  
+
+bb.abun.dens.gg <- test2.df %>%
+  mutate(tongue_length = case_when(species %in% c("bifarius",
+                                                  "mixtus",
+                                                  "occidentalis",
+                                                  "rufocinctus") ~ "short",
+                                   species %in% c("appositus",
+                                                  "flavifrons",
+                                                  "nevadensis",
+                                                  "californicus") ~ "long")) %>%
+  filter(ssp %in% c("ssp126", "ssp245", "ssp585")) %>%
+  # filter(species %in% c("bifarius", "flavifrons", "appositus")) %>%
+  ggplot(mapping = aes(x = perc_abun_diff,
+                       y = species,
+                       group = interaction(species, era.x, ssp),
+                       linetype = ssp,
+                       fill = era.x,
+                       color = era.x)) +
+  # stat_halfeye(scale = 10) +
+  # ggridges::geom_density_ridges(data = . %>%
+  #                                 group_by(species, .draw) %>%
+  #                                 sample_n(10)
+  #                                   mapping = aes(x = sqrt(abun_prediction),
+  #                                             y = species,
+  #                                             group = interaction(species, era, .draw),
+  #                                             fill = era),
+  #                               scale = 2,
+  #                               # fill = NA,
+  #                               linewidth = 0.1,
+  #                               color = NA,
+  #                               inherit.aes = FALSE) +
+  ggridges::geom_density_ridges(scale = 1.25,
+                                # fill = NA,
+                                # linewidth = 0.25,
+                                # color = NA,
+                                alpha = 0.5) +
+  # ggridges::geom_density_ridges(scale = 1.5,
+  #                               fill = NA,
+  #                               # linewidth = 0.25,
+  #                               # color = NA,
+  #                               alpha = 1) +
+  # ggdist::stat_pointinterval(position = position_dodge(orientation = "y")) +
+  # scale_fill_viridis_d(option = "rocket",
+  #                      name = "Predicted abundance",
+  #                      direction = 1, alpha = 0.05) +
+  # scale_fill_manual(values = c("#AE6A09", "#F29718", "#FBDA66"),
+  #                      name = "Predicted abundance") +
+  # scale_color_manual(values = c("#AE6A09", "#F29718", "#FBDA66"),
+  #                      name = "Predicted abundance") +
+  scale_fill_manual(values = c("#9dc3da", "#545556", "tomato"),
+                       name = "Predicted abundance") +
+  scale_color_manual(values = c("#9dc3da", "#545556", "tomato"),
+                       name = "Predicted abundance") +
+  # scale_fill_paletteer_c(palette = "grDevices::Lajolla",
+  #                      name = "CTI (°C)",
+  #                      direction = -1) +
+  xlab("Percent change in abundance") +
+  ylab("Bumble bee species") +
+  scale_x_continuous(limits = c(-150, 150)) +
+  # coord_flip() +
+  # facet_wrap(~ tongue_length, scales = "free_x") +
+  # ggridges::theme_ridges() +
+  theme_rmbl() +
+  theme(legend.position = "bottom", legend.direction = "horizontal",
+        panel.grid.major.x = element_line(color = "gray80",
+                                          linetype = "dashed",
+                                          linewidth = 0.5))
+
+#b9342f
+
+# Buffet CTI
+buffet.cti.dens.gg <- bind_rows(models.df$forecast_abun_glm_df) %>%
+  # filter(species == "occidentalis") %>%
+  mutate(year_bin = paste0(
+    25 * (year %/% 25), "-",
+    25 * (year %/% 25) + 24),
+    era = case_when(year < 2015 ~ "past",
+                    between(year, 2015, 2024) ~ "present",
+                    year >= 2025 ~ "future"),
+    era = factor(era, levels = c("past", "present", "future"))) %>%
+  filter(!is.na(era)) %>%
+  filter(ssp %in% c("ssp126", "ssp245", "ssp585")) %>%
+  mutate(species = factor(species, 
+                          levels = c("bifarius",
+                                     "mixtus",
+                                     "occidentalis",
+                                     "rufocinctus",
+                                     "appositus",
+                                     "flavifrons",
+                                     "nevadensis",
+                                     "californicus"))) %>%
+  ggplot(mapping = aes(x = .response,
+                       y = species,
+                       group = interaction(species, era, ssp),
+                       color = era,
+                       linetype = ssp,
+                       fill = era)) +
+  ggridges::geom_density_ridges(scale = 1.25,
+                                # color = NA,
+                                alpha = 0.5) +
+  # scale_fill_viridis_c(option = "rocket",
+  #                      name = "CTI (°C)",
+  #                      direction = 1, alpha = 0.75) +
+  scale_fill_manual(values = c("#9dc3da", "#545556", "tomato"),
+                       name = "Predicted abundance") +
+  scale_color_manual(values = c("#9dc3da", "#545556", "tomato"),
+                       name = "Predicted abundance") +
+  # scale_fill_paletteer_c(palette = "grDevices::Lajolla",
+  #                      name = "CTI (°C)",
+  #                      direction = -1) +
+  # scale_y_discrete(expand = expansion(add = c(0.2, 1.5))) +
+  scale_x_continuous(limits = c(16, 26)) +
+  xlab("Predicted CTI (°C)") +
+  ylab("Bumble bee species") +
+  # coord_flip() +
+  # facet_wrap(~ year_bin, nrow = 1, ncol = 2) +
+  theme_rmbl() +
+  theme(legend.position = "bottom", legend.direction = "horizontal",
+        panel.grid.major.x = element_line(color = "gray80",
+                                          linetype = "dashed",
+                                          linewidth = 0.5))
+
+
+cti.abun.dens.gg <- cowplot::plot_grid(plotlist = c(buffet.cti.dens.gg, bb.abun.dens.gg),
+                                       align = "hv", rel_widths = c(1, 1),
+                                       rel_heights = c(1, 1))
+
+ggsave("../model_plots/cti-abun-dens.pdf", 
+       cti.abun.dens.gg,
+       width = 10,
+       height = 6, device = cairo_pdf)
+
+# ggsave("../model_plots/bb-abun-dens.pdf", 
+#        bb.abun.dens.gg,
+#        width = 5,
+#        height = 6)
+```
+
+###### Two species comparison
+```{r}
+surface.2spp.gg <- fv %>%
+  filter(species %in% c("appositus", "bifarius")) %>%
+  ggplot() +
+  geom_tile(mapping = aes(x = anom, 
+                          y = total_snow, 
+                          fill = .fitted)) +
+  geom_contour(mapping = aes(x = anom, 
+                             y = total_snow,
+                             z = .fitted, 
+                             fill = NULL), 
+               colour = "gray20") +
+  geom_point(data = ts.df %>%
+               filter(decade %in% c(1970, 2000, 2030, 2060, 2090)), 
+             aes(x = anom, 
+                 y = total_snow),
+             color = "black",
+             alpha = 0.5,
+             size = 3) +
+  geom_path(data = ts.df %>%
+               filter(decade %in% c(1970, 2000, 2030, 2060, 2090)),
+            aes(x = anom, 
+                y = total_snow, 
+                fill = NULL),
+            arrow = arrow(type = "closed", length = unit(0.3, "cm"), angle = 20),
+            color = "black",
+            size = 1) +
+  ylab("Total snowfall (cm)") +
+  xlab("Summer temperature anomaly (°C)") +
+  scale_fill_viridis_c(option = "magma", na.value = NA, name = "Buffet CTI (°C)") +
+  facet_wrap(~ species, scales = "free", ncol = 1) +
+  theme_rmbl()
+surface.2spp.gg
+
+ctitrend.2spp.gg <- predict.cti.og.df %>%
+  filter(species %in% c("appositus", "bifarius")) %>%
+  ggplot() +
+  geom_point(mapping = aes(x = year,
+                           y = cti_abun_wt,
+                           group = species),
+             color = "goldenrod",
+             alpha = 0.75) +
+  geom_point(mapping = aes(x = year,
+                           y = .fitted),
+             # color = "black",
+             shape = 4) +
+  geom_smooth(mapping = aes(x = year,
+                            y = .fitted),
+              color = "tomato",
+              fill = "tomato",
+              alpha = 0.4,
+              method = "gam",
+              formula = y ~ s(x, bs = "tp", k = 6)) +
+  xlab("Year") +
+  ylab("Buffet CTI (°C)") +
+  facet_wrap(~ species, ncol = 1, scales = "free") +
+  # scale_fill_manual(values = pal) +
+  # scale_color_manual(values = pal) +
+  theme_rmbl()
+ctitrend.2spp.gg
+
+abuncti.2spp.gg <- cti.abun.models.df %>%
+  filter(abun_species %in% c("appositus", "bifarius")) %>%
+  pull(abun_glm_plot_df) %>%
+  bind_rows() %>%
+  ggplot(mapping = aes(x = cti_abun_wt,
+                       y = estimate)) +
+  geom_ribbon(mapping = aes(ymin = conf.low,
+                            ymax = conf.high),
+              alpha = 0.4) +
+  geom_line() +
+  ylab("Worker abundance") +
+  xlab("Buffet CTI (°C)") +
+  facet_wrap(~ species, scales = "free", ncol = 1) +
+  theme_rmbl()
+
+# models.df$forecast_abun_df[[1]]
+bbabun.2spp.gg <- bind_rows(models.df$forecast_abun_glm_df) %>%
+  filter(between(year, 1975, 2024)) %>%
+  # filter(ssp %in% c("ssp126", "ssp245", "ssp585")) %>%
+  filter(species %in% c("appositus", "bifarius")) %>%
+  # filter(year >= 2025) %>%
+  ggplot() +
+  geom_line(mapping = aes(x = year,
+                          y = abun_prediction,
+                          group = .draw),
+            stat = "smooth", 
+            method = "gam",
+            color = "black",
+            # formula = "y ~ s(x, bs = 'tp')",
+            alpha = 0.05, 
+            size = 0.5) +
+  # geom_point(data = bind_rows(models.df$abun_data),
+  #            mapping = aes(x = year_t,
+  #                          y = total_workers),
+  #            shape = 4) +
+  ylab("Worker abundance") +
+  xlab("Year") +
+  scale_y_continuous(labels = scales::label_number(accuracy = 1)) +
+  # scale_fill_paletteer_d("futurevisions::europa", direction = -1) +
+  # scale_color_paletteer_d("futurevisions::europa", direction = -1) +
+  facet_wrap(~ species, scales = "free", ncol = 1) +
+  theme_rmbl()
+# beepr::beep()
+
+`2spp.gg` <- cowplot::plot_grid(plotlist = c(surface.2spp.gg,
+                                ctitrend.2spp.gg,
+                                abuncti.2spp.gg,
+                                bbabun.2spp.gg),
+                   rel_widths = c(1, 1, 1), axis = "tlbr",
+                   align = "hv",
+                   ncol = 4)
+`2spp.gg`
+
+ggsave("../model_plots/2spp.pdf", 
+       `2spp.gg`,
+       width = 10,
+       height = 5, device = cairo_pdf)
+
+```
+

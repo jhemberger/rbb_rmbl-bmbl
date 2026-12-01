@@ -1,0 +1,1667 @@
+---
+title: "RMBL BMBL: exploring the indirect consequences of a warming climate on bumble bees"
+subtitle: "Plant STI/CTI calculations"
+date: "`r format(Sys.time(), '%B %d, %Y')`"
+output: html_notebook
+---
+
+**Name:** Jeremy Hemberger
+**Email:** j.hemberger.wisc@gmail.com
+**Institution:** University of California Davis | Department of Entomology and Nematology
+
+# 📦 LOAD PACKAGES
+```{r}
+library(terra)
+library(sf)
+library(qgisprocess)
+qgis_configure()
+library(rgbif)
+library(janitor)
+library(foreach)
+library(tidyverse)
+```
+
+# 💾 LOAD DATA
+## Tabular
+```{r}
+# Bumble bee plants
+# Distilled by year and bumble bee species
+bmbl.plant.df <- read_csv("../data/bee.flwr.buffet.longterm.rmbl.20240304.csv") %>%
+  clean_names() %>%
+  mutate(plant_species = str_replace(plant_species, pattern = "[:punct:]", replace = " "))
+
+load("../data/all.data.2022.Rdata")
+
+flw.wts.df <- bmbl.plant.df %>%
+  mutate(bee_plant = paste(species, plant_species, sep = "_")) %>%
+  distinct(bee_plant, .keep_all = TRUE) %>%
+  select(species, flw_metric, plant_species, flwr_pref)
+
+# Distilled b y year, site, bumble bee species
+flw.df <- read_csv("../data/flw.data.bbnh.csv") %>%
+  janitor::clean_names() %>%
+  summarise(flwr_count = sum(flw_count_sum_week),
+            .by = c(site, year, plant_species, site_code)) %>%
+  mutate(plant_species = str_replace(plant_species, "[.]", " ")) %>%
+  full_join(flw.wts.df, by = "plant_species") %>%
+  mutate(flwr_count_weight = flwr_count * flwr_pref)
+
+bee.data.raw <- read_csv("https://osf.io/hmgfe/download") #through 2023; updated 2024
+bee.data <- bee.data.raw  %>%
+  dplyr::mutate(species = stringr::str_replace(species, "rufocinctus.dark", "rufocinctus"),
+                species = stringr::str_replace(species, "rufocinctus.orange", "rufocinctus")) %>%
+  dplyr::filter(caste %in% c("q", "w", "m", "old.q"),
+                behaviour %in% c("frg", "frg+ns", "ns", "ft", "rob.prim","rob.sec","rob.base"),
+                species %in% c("appositus", "bifarius", "californicus", "flavifrons", "nevadensis", "mixtus", "occidentalis", "rufocinctus", "insularis"),
+                site.code %in% c("AW", "CC", "FP", "GS", "RH", "SP")) %>%
+  dplyr::mutate(caste = stringr::str_replace(caste, "old.q", "q")) %>%
+  dplyr::select(site:resource.coll) %>%
+  as_tibble()
+
+temp.anoms.df <- read_csv("../data/temp-anoms_50k.csv") %>%
+  filter(hex.index == 3793)
+
+snow.df <- read_csv("../data/barr_snow_data_2015-2021.csv")
+```
+
+## Spatial
+```{r}
+# North America sf
+na.sf <- st_read("../data/spatial_data/na.gpkg")
+
+# NA Ecoregions
+na.eco.sf <- st_read("../data/spatial_data/na_eco.gpkg")
+
+# RMBL
+rmbl.sf <- tibble(lat = 38.958971, long = -106.987301) %>%
+  st_as_sf(coords = c("long", "lat"), crs = 4326) %>%
+  st_transform(crs = st_crs(na.eco.sf))
+```
+
+## Climate rasters
+### Max summer temp
+```{r} 
+# WorldClim historical average maximum temperature from 1970-2000
+tmax.stack <- rast(c(# "../data/spatial_data/wc2_1_30s_tmax/wc2.1_30s_tmax_05_na_comp.tif",
+                     "../data/spatial_data/wc2_1_30s_tmax/wc2.1_30s_tmax_06_na_comp.tif",
+                     "../data/spatial_data/wc2_1_30s_tmax/wc2.1_30s_tmax_07_na_comp.tif",
+                     "../data/spatial_data/wc2_1_30s_tmax/wc2.1_30s_tmax_08_na_comp.tif"
+                     # "../data/spatial_data/wc2_1_30s_tmax/wc2.1_30s_tmax_09_na_comp.tif"
+                     ))
+
+hist.tmax.raster <- terra::app(tmax.stack, fun = mean)
+plot(hist.tmax.raster)
+```
+
+### Mean summer temp
+```{r}
+# WorldClim historical average temperature from 1970-2000
+tmn.stack <- rast(c("../data/spatial_data/wc2_1_30s_tavg/wc2.1_30s_tavg_05.tif",
+                    "../data/spatial_data/wc2_1_30s_tavg/wc2.1_30s_tavg_06.tif",
+                    "../data/spatial_data/wc2_1_30s_tavg/wc2.1_30s_tavg_07.tif",
+                    "../data/spatial_data/wc2_1_30s_tavg/wc2.1_30s_tavg_08.tif",
+                    "../data/spatial_data/wc2_1_30s_tavg/wc2.1_30s_tavg_09.tif"))
+
+tmn.2.stack <- foreach::foreach(i = 1:nlyr(tmn.stack),
+                                .combine = "list") %do% 
+  {
+    clip.1 <- qgis_run_algorithm(algorithm = "gdal:cliprasterbymasklayer",
+                                 INPUT = tmn.stack[[i]],
+                                 MASK = na.sf,
+                                 OPTIONS = "COMPRESS=DEFLATE|PREDICTOR=2|ZLEVEL=9")
+    clip.2 <- qgis_as_raster(clip.1)
+    writeRaster(x = clip.2,
+                filename = paste0("../data/spatial_data/wc2_1_30s_tavg/",
+                                  names(tmn.stack[[i]]),
+                                  "_na_comp",
+                                  ".tif"))
+    return(clip.2)
+  }
+
+tmn.stack <- rast(c(# "../data/spatial_data/wc2_1_30s_tavg/wc2.1_30s_tavg_05_na_comp.tif",
+                    "../data/spatial_data/wc2_1_30s_tavg/wc2.1_30s_tavg_06_na_comp.tif",
+                    "../data/spatial_data/wc2_1_30s_tavg/wc2.1_30s_tavg_07_na_comp.tif",
+                    "../data/spatial_data/wc2_1_30s_tavg/wc2.1_30s_tavg_08_na_comp.tif"
+                    # "../data/spatial_data/wc2_1_30s_tavg/wc2.1_30s_tavg_09_na_comp.tif"
+                    ))
+
+hist.tmn.raster <- terra::app(tmn.stack, fun = mean)
+crs(hist.tmn.raster) <- crs(hist.tmax.raster)
+plot(hist.tmn.raster)
+```
+
+### Min summer temp
+```{r}
+# WorldClim historical average temperature from 1970-2000
+tmin.stack <- rast(c("../data/spatial_data/wc2_1_30s_tmin/wc2.1_30s_tmin_05.tif",
+                     "../data/spatial_data/wc2_1_30s_tmin/wc2.1_30s_tmin_06.tif",
+                     "../data/spatial_data/wc2_1_30s_tmin/wc2.1_30s_tmin_07.tif",
+                     "../data/spatial_data/wc2_1_30s_tmin/wc2.1_30s_tmin_08.tif",
+                     "../data/spatial_data/wc2_1_30s_tmin/wc2.1_30s_tmin_09.tif"))
+
+tmin.2.stack <- foreach::foreach(i = 1:nlyr(tmin.stack),
+                                .combine = "list") %do% 
+  {
+    clip.1 <- qgis_run_algorithm(algorithm = "gdal:cliprasterbymasklayer",
+                                 INPUT = tmin.stack[[i]],
+                                 MASK = na.sf,
+                                 OPTIONS = "COMPRESS=DEFLATE|PREDICTOR=2|ZLEVEL=9")
+    clip.2 <- qgis_as_raster(clip.1)
+    writeRaster(x = clip.2,
+                filename = paste0("../data/spatial_data/wc2_1_30s_tmin/",
+                                  names(tmin.stack[[i]]),
+                                  "_na_comp",
+                                  ".tif"))
+    return(clip.2)
+  }
+
+tmin.stack <- rast(c(# "../data/spatial_data/wc2_1_30s_tmin/wc2.1_30s_tmin_05_na_comp.tif",
+                     "../data/spatial_data/wc2_1_30s_tmin/wc2.1_30s_tmin_06_na_comp.tif",
+                     "../data/spatial_data/wc2_1_30s_tmin/wc2.1_30s_tmin_07_na_comp.tif",
+                     "../data/spatial_data/wc2_1_30s_tmin/wc2.1_30s_tmin_08_na_comp.tif"
+                    # "../data/spatial_data/wc2_1_30s_tmin/wc2.1_30s_tmin_09_na_comp.tif"
+                    ))
+
+hist.tmin.raster <- terra::app(tmin.stack, fun = mean)
+crs(hist.tmin.raster) <- crs(hist.tmax.raster)
+plot(hist.tmin.raster)
+```
+
+
+# STI CALCULATIONS
+## Set GBIF credentials
+```{r}
+install.packages("usethis")
+usethis::edit_r_environ()
+```
+
+## Retrieve occurrence records from GBIF
+```{r}
+flw.spp.df <- flw.df %>%
+  distinct(plant_species)
+
+# Pull occurrence records to calculate STI
+plant.species.df <- flw.spp.df %>%
+  distinct(name = plant_species) %>%
+  mutate(kingdom = "Plantae") %>%
+  name_backbone_checklist()
+
+# This will take ~3 hours to prep for download
+gbif.down <- occ_download(pred_in("speciesKey", plant.species.df$usageKey),
+                          pred("hasGeospatialIssue", FALSE),
+                          pred("hasCoordinate", TRUE),
+                          pred("occurrenceStatus","PRESENT"), 
+                          pred("continent", "NORTH_AMERICA"),
+                          # pred_not(pred_in("basisOfRecord",c("FOSSIL_SPECIMEN","LIVING_SPECIMEN"))),
+                          format = "SIMPLE_CSV")
+
+# d <- occ_download(pred("hasGeospatialIssue", FALSE),
+#                    pred("hasCoordinate", TRUE),
+#                    pred("occurrenceStatus","PRESENT"), 
+#                    pred("continent", "NORTH_AMERICA"),
+#                    pred("speciesKey", plant.species.df$speciesKey[1]),
+#                    format = "SIMPLE_CSV")
+
+gbif.occ.df <- occ_download_get(gbif.down[1]) %>%
+    occ_download_import()
+write_csv(gbif.occ.df,
+          "../data/gbif-plant-occr.csv")
+gbif.occ.df <- read_csv("../data/gbif-plant-occr.csv")
+```
+
+### Test plot
+```{r}
+gbif.occ.sf <- gbif.occ.df %>%
+  select(family, genus, species, verbatimScientificName, decimalLatitude, 
+         decimalLongitude, eventDate, month, year, taxonKey) %>%
+  st_as_sf(coords = c("decimalLongitude", "decimalLatitude"))
+
+st_crs(gbif.occ.sf) <- 4326
+
+# Filter occurrence records to only include those in the same Ecological Region
+# as RMBL (NW Forested Mountains)
+gbif.occ.nwfm.sf <- gbif.occ.sf %>%
+  st_transform(crs = st_crs(na.eco.sf)) %>%
+  st_filter(na.eco.sf %>%
+              filter(NA_L1NAME == "NORTHWESTERN FORESTED MOUNTAINS")) %>%
+  st_transform(crs = st_crs(hist.tmax.raster))
+
+plot(hist.tmax.raster)
+plot(gbif.occ.nwfm.sf$geometry, add = TRUE)
+
+plot(hist.tmn.raster)
+plot(gbif.occ.nwfm.sf$geometry, add = TRUE)
+
+plot(hist.tmin.raster)
+plot(gbif.occ.nwfm.sf$geometry, add = TRUE)
+```
+
+## Calculate STI
+### Summer mean temperature
+```{r}
+sti.tmn.df <- terra::extract(hist.tmn.raster, 
+                              gbif.occ.nwfm.sf %>% 
+                                filter(month %in% c(6, 7, 8)),
+                              df = TRUE) %>%
+  dplyr::select(row = ID, tmn = mean) %>%
+  bind_cols(gbif.occ.nwfm.sf %>%
+              filter(month %in% c(6, 7, 8)) %>%
+              st_drop_geometry()) %>%
+  group_by(species) %>%
+  summarise(sti = mean(tmn, na.rm = TRUE),
+            sti_sd = sd(tmn, na.rm = TRUE),
+            n_records = n()) %>%
+  mutate(sti_metric = "tmean",
+         months = "6, 7, 8")
+
+sti.wolfii.tmn.df <- sti.tmn.df %>%
+  filter(species == "Salix wolfii")
+sti.tmn.df <- sti.tmn.df %>%
+  filter(!str_detect(species, "Salix")) %>%
+  bind_rows(sti.wolfii.tmn.df) %>%
+  mutate(sti_mn = mean(sti, na.rm = T),
+         cool_warm = case_when(sti >= sti_mn ~ "warm_adapted",
+                               sti < sti_mn ~ "cool_adapted"))
+
+```
+
+### Summer max temperature
+```{r}
+# Summer mean max temperature
+sti.tmax.df <- terra::extract(hist.tmax.raster, 
+                              gbif.occ.nwfm.sf %>% 
+                                filter(month %in% c(6, 7, 8)),
+                              df = TRUE) %>%
+  dplyr::select(row = ID, tmax = mean) %>%
+  bind_cols(gbif.occ.nwfm.sf %>%
+              filter(month %in% c(6, 7, 8)) %>%
+              st_drop_geometry()) %>%
+  group_by(species) %>%
+  summarise(sti = mean(tmax, na.rm = TRUE),
+            sti_sd = sd(tmax, na.rm = TRUE),
+            n_records = n()) %>%
+  mutate(sti_metric = "tmax",
+         months = "6, 7, 8")
+
+sti.wolfii.tmax.df <- sti.tmax.df %>%
+  filter(species == "Salix wolfii")
+sti.tmax.df <- sti.tmax.df %>%
+  filter(!str_detect(species, "Salix")) %>%
+  bind_rows(sti.wolfii.tmax.df) %>%
+  mutate(sti_mn = mean(sti, na.rm = T),
+         cool_warm = case_when(sti >= sti_mn ~ "warm_adapted",
+                               sti < sti_mn ~ "cool_adapted"))
+```
+
+### Summer min temperature
+```{r}
+sti.tmin.df <- terra::extract(hist.tmin.raster, 
+                              gbif.occ.nwfm.sf %>% 
+                                filter(month %in% c(6, 7, 8)),
+                              df = TRUE) %>%
+  dplyr::select(row = ID, tmin = mean) %>%
+  bind_cols(gbif.occ.nwfm.sf %>%
+              filter(month %in% c(6, 7, 8)) %>%
+              st_drop_geometry()) %>%
+  group_by(species) %>%
+  summarise(sti = mean(tmin, na.rm = TRUE),
+            sti_sd = sd(tmin, na.rm = TRUE),
+            n_records = n()) %>%
+  mutate(sti_metric = "tmin",
+         months = "6, 7, 8")
+
+sti.wolfii.tmin.df <- sti.tmin.df %>%
+  filter(species == "Salix wolfii")
+sti.tmin.df <- sti.tmin.df %>%
+  filter(!str_detect(species, "Salix")) %>%
+  bind_rows(sti.wolfii.tmin.df) %>%
+  mutate(sti_mn = mean(sti, na.rm = T),
+         cool_warm = case_when(sti >= sti_mn ~ "warm_adapted",
+                               sti < sti_mn ~ "cool_adapted"))
+```
+
+### Combine STI calculations
+```{r}
+sti.df <- sti.tmn.df %>%
+  bind_rows(sti.tmax.df, sti.tmin.df) %>%
+  select(species, sti, sti_sd, n_records, months, everything())
+
+write_csv(sti.df,
+          file = "../model_output/rmbl-bmbl_plant-sti.csv")
+sti.df <- read_csv("../model_output/rmbl-bmbl_plant-sti.csv")
+```
+
+
+# CTI CALCULATIONS
+## Summer mean temperature
+```{r}
+cti.tmn.t.df <- bmbl.plant.df %>%
+  filter(flw_metric == "species.visit.list") %>%
+  left_join(sti.tmn.df %>%
+              dplyr::select(-n_records),
+            by = c("plant_species" = "species")) %>%
+  filter(!is.na(sti))
+
+cti.tmn.abun.df <- cti.tmn.t.df %>%
+  group_by(year, species, plant_species, sti) %>%
+  summarise(spp.abun = sum(flwr_count_raw),
+            spp.abun.wt = sum(flwr_count_weighted)) %>%
+  group_by(year, species) %>%
+  summarise(cti_num = sum((spp.abun * sti), na.rm = TRUE),
+            cti_den = sum(spp.abun, na.rm = TRUE),
+            cti_abun_tmn = cti_num / cti_den,
+            cti_num_wt = sum((spp.abun.wt * sti), na.rm = TRUE),
+            cti_den_wt = sum(spp.abun.wt, na.rm = TRUE),
+            cti_abun_tmn_wt = cti_num_wt / cti_den_wt)
+```
+
+### Plot
+```{r}
+species.cti.tmn.plot <- cti.tmn.abun.df %>%
+  ggplot() +
+  geom_point(mapping = aes(x = year,
+                           y = cti_abun_tmn,
+                           fill = species),
+             color = "gray40",
+             shape = 21,
+             alpha = 0.5) +
+  geom_smooth(mapping = aes(x = year,
+                            y = cti_abun_tmn,
+                            color = species,
+                            fill = species),
+              alpha = 0.25,
+              method = "gam") +
+  ggtitle("Bumble bee plant buffet CTI trend - raw") +
+  ylab("Abundance weighted CTI (°C)") +
+  xlab("Year") +
+  paletteer::scale_color_paletteer_d("khroma::YlOrBr") +
+  paletteer::scale_fill_paletteer_d("khroma::YlOrBr") +
+  facet_wrap(~species) +
+  theme_minimal() +
+  theme(legend.position = "none")
+
+cti.tmn.plot <- cti.tmn.abun.df %>%
+  ggplot() +
+  # geom_point(mapping = aes(x = year,
+  #                           y = cti_abun_tmn),
+  #             alpha = 0.1) +
+  geom_smooth(mapping = aes(x = year,
+                            y = cti_abun_tmn),
+              color = "black",
+              linewidth = 2,
+              method = "gam") +
+  ggtitle("Bumble bee plant buffet CTI trend - raw") +
+  ylab("Abundance weighted CTI (°C)") +
+  xlab("Year") +
+  theme_minimal()
+
+species.cti.tmn.wt.plot <- cti.tmn.abun.df %>%
+  ggplot() +
+  geom_point(mapping = aes(x = year,
+                           y = cti_abun_tmn_wt,
+                           fill = species),
+             color = "gray40",
+             shape = 21,
+             alpha = 0.5,
+             size = 2.25) +
+  geom_smooth(mapping = aes(x = year,
+                            y = cti_abun_tmn_wt,
+                            color = species,
+                            fill = species),
+              alpha = 0.25,
+              method = "gam") +
+  ggtitle("Bumble bee plant buffet CTI trend - weighted") +
+  ylab("Preference and abundance weighted CTI (°C)") +
+  xlab("Year") +
+  paletteer::scale_color_paletteer_d("khroma::YlOrBr") +
+  paletteer::scale_fill_paletteer_d("khroma::YlOrBr") +
+  facet_wrap(~species) +
+  theme_minimal() +
+  theme(legend.position = "none")
+
+cti.tmn.wt.plot <- cti.tmn.abun.df %>%
+  ggplot() +
+  # geom_point(mapping = aes(x = year,
+  #                           y = cti_abun_tmn),
+  #             alpha = 0.1) +
+  geom_smooth(mapping = aes(x = year,
+                            y = cti_abun_tmn_wt),
+              color = "black",
+              linewidth = 2,
+              method = "gam") +
+  ylab("Preference and abundance weighted CTI (°C)") +
+  xlab("Year") +
+  ggtitle("Bumble bee plant buffet CTI trend - weighted") +
+  theme_minimal()
+
+# species.cti.tmn.plot
+# cti.tmn.plot
+
+species.cti.tmn.wt.plot
+cti.tmn.wt.plot
+
+# ggsave("../model_plots/cti_tmn_byspp.pdf",
+#        species.cti.tmn.plot,
+#        height = 6,
+#        width = 7)
+# ggsave("../model_plots/cti_tmn.pdf",
+#        cti.tmn.plot,
+#        height = 2.5,
+#        width = 3)
+# 
+# ggsave("../model_plots/cti_tmn_byspp_wt.pdf",
+#        species.cti.tmn.wt.plot,
+#        height = 6,
+#        width = 7)
+# ggsave("../model_plots/cti_tmn_wt.pdf",
+#        cti.tmn.wt.plot,
+#        height = 2.5,
+#        width = 3)
+```
+
+## Summer max temperature
+```{r}
+cti.tmax.t.df <- bmbl.plant.df %>%
+  # filter(flw_metric == "species.visit.list") %>%
+  left_join(sti.tmax.df %>%
+              dplyr::select(-n_records),
+            by = c("plant_species" = "species")) %>%
+  filter(!is.na(sti))
+
+cti.tmax.abun.df <- cti.tmax.t.df %>%
+  group_by(year, species, plant_species, sti) %>%
+  summarise(spp.abun = sum(flwr_count_raw),
+            spp.abun.wt = sum(flwr_count_weighted)) %>%
+  group_by(year, species) %>%
+  summarise(cti_num = sum((spp.abun * sti), na.rm = TRUE),
+            cti_den = sum(spp.abun, na.rm = TRUE),
+            cti_abun_tmax = cti_num / cti_den,
+            cti_num_wt = sum((spp.abun.wt * sti), na.rm = TRUE),
+            cti_den_wt = sum(spp.abun.wt, na.rm = TRUE),
+            cti_abun_tmax_wt = cti_num_wt / cti_den_wt)
+```
+
+### Plot
+```{r}
+species.cti.tmax.plot <- cti.tmax.abun.df %>%
+  ggplot() +
+  geom_point(mapping = aes(x = year,
+                            y = cti_abun_tmax,
+                            color = species),
+             
+              alpha = 0.5) +
+  geom_smooth(mapping = aes(x = year,
+                            y = cti_abun_tmax,
+                            color = species,
+                            fill = species),
+              alpha = 0.1,
+              method = "gam") +
+  ggtitle("Bumble bee plant buffet CTI trend - raw") +
+  ylab("Abundance weighted CTI (°C)") +
+  xlab("Year") +
+  paletteer::scale_color_paletteer_d("khroma::YlOrBr") +
+  paletteer::scale_fill_paletteer_d("khroma::YlOrBr") +
+  facet_wrap(~species) +
+  theme_minimal()
+
+cti.tmax.plot <- cti.tmax.abun.df %>%
+  ggplot() +
+  # geom_point(mapping = aes(x = year,
+  #                           y = cti_abun_tmn),
+  #             alpha = 0.1) +
+  geom_smooth(mapping = aes(x = year,
+                            y = cti_abun_tmax),
+              color = "black",
+              linewidth = 2,
+              method = "gam") +
+  ggtitle("Bumble bee plant buffet CTI trend - raw") +
+  ylab("Abundance weighted CTI (°C)") +
+  xlab("Year") +
+  theme_minimal()
+
+species.cti.tmax.wt.plot <- cti.tmax.abun.df %>%
+  ggplot() +
+  geom_point(mapping = aes(x = year,
+                            y = cti_abun_tmax_wt,
+                            color = species),
+             
+              alpha = 0.5) +
+  geom_smooth(mapping = aes(x = year,
+                            y = cti_abun_tmax_wt,
+                            color = species,
+                            fill = species),
+              alpha = 0.1,
+              method = "gam") +
+  ggtitle("Bumble bee plant buffet CTI trend - weighted") +
+  ylab("Preference and abundance weighted CTI (°C)") +
+  xlab("Year") +
+  paletteer::scale_color_paletteer_d("khroma::YlOrBr") +
+  paletteer::scale_fill_paletteer_d("khroma::YlOrBr") +
+  facet_wrap(~species) +
+  theme_minimal()
+
+cti.tmax.wt.plot <- cti.tmax.abun.df %>%
+  ggplot() +
+  # geom_point(mapping = aes(x = year,
+  #                           y = cti_abun_tmn),
+  #             alpha = 0.1) +
+  geom_smooth(mapping = aes(x = year,
+                            y = cti_abun_tmax_wt),
+              color = "black",
+              linewidth = 2,
+              method = "gam") +
+  ylab("Preference and abundance weighted CTI (°C)") +
+  xlab("Year") +
+  ggtitle("Bumble bee plant buffet CTI trend - weighted") +
+  theme_minimal()
+
+# species.cti.tmax.plot
+# cti.tmax.plot
+
+species.cti.tmax.wt.plot
+cti.tmax.wt.plot
+```
+
+## Summer min temperature
+```{r}
+cti.tmin.t.df <- bmbl.plant.df %>%
+  # filter(flw_metric == "species.visit.list") %>%
+  left_join(sti.tmin.df %>%
+              dplyr::select(-n_records),
+            by = c("plant_species" = "species")) %>%
+  filter(!is.na(sti))
+
+cti.tmin.abun.df <- cti.tmin.t.df %>%
+  group_by(year, species, plant_species, sti) %>%
+  summarise(spp.abun = sum(flwr_count_raw),
+            spp.abun.wt = sum(flwr_count_weighted)) %>%
+  group_by(year, species) %>%
+  summarise(cti_num = sum((spp.abun * sti), na.rm = TRUE),
+            cti_den = sum(spp.abun, na.rm = TRUE),
+            cti_abun_tmin = cti_num / cti_den,
+            cti_num_wt = sum((spp.abun.wt * sti), na.rm = TRUE),
+            cti_den_wt = sum(spp.abun.wt, na.rm = TRUE),
+            cti_abun_tmin_wt = cti_num_wt / cti_den_wt)
+```
+
+### Plot
+```{r}
+species.cti.tmin.plot <- cti.tmin.abun.df %>%
+  ggplot() +
+  geom_point(mapping = aes(x = year,
+                           y = cti_abun_tmin,
+                           color = species),
+             size = 2.25,
+             alpha = 0.5) +
+  geom_smooth(mapping = aes(x = year,
+                            y = cti_abun_tmin,
+                            color = species,
+                            fill = species),
+              alpha = 0.1,
+              method = "gam") +
+  ggtitle("Bumble bee plant buffet CTI trend - raw abundance, tmin") +
+  ylab("Abundance weighted CTI (°C)") +
+  xlab("Year") +
+  paletteer::scale_color_paletteer_d("khroma::YlOrBr") +
+  paletteer::scale_fill_paletteer_d("khroma::YlOrBr") +
+  facet_wrap(~species) +
+  theme_minimal()
+
+cti.tmin.plot <- cti.tmin.abun.df %>%
+  ggplot() +
+  # geom_point(mapping = aes(x = year,
+  #                           y = cti_abun_tmn),
+  #             alpha = 0.1) +
+  geom_smooth(mapping = aes(x = year,
+                            y = cti_abun_tmin),
+              color = "black",
+              linewidth = 2,
+              method = "gam") +
+  ggtitle("Bumble bee plant buffet CTI trend - raw abundance, tmin") +
+  ylab("Abundance weighted CTI (°C)") +
+  xlab("Year") +
+  theme_minimal()
+
+species.cti.tmin.wt.plot <- cti.tmin.abun.df %>%
+  ggplot() +
+  geom_point(mapping = aes(x = year,
+                           y = cti_abun_tmin_wt,
+                           color = species),
+             size = 2.25,
+             alpha = 0.5) +
+  geom_smooth(mapping = aes(x = year,
+                            y = cti_abun_tmin_wt,
+                            color = species,
+                            fill = species),
+              alpha = 0.1,
+              method = "gam") +
+  ggtitle("Bumble bee plant buffet CTI trend - weighted, tmin") +
+  ylab("Preference and abundance weighted CTI (°C)") +
+  xlab("Year") +
+  paletteer::scale_color_paletteer_d("khroma::YlOrBr") +
+  paletteer::scale_fill_paletteer_d("khroma::YlOrBr") +
+  facet_wrap(~species) +
+  theme_minimal()
+
+cti.tmin.wt.plot <- cti.tmin.abun.df %>%
+  ggplot() +
+  # geom_point(mapping = aes(x = year,
+  #                           y = cti_abun_tmn),
+  #             alpha = 0.1) +
+  geom_smooth(mapping = aes(x = year,
+                            y = cti_abun_tmin_wt),
+              color = "black",
+              linewidth = 2,
+              method = "gam") +
+  ylab("Preference and abundance weighted CTI (°C)") +
+  xlab("Year") +
+  ggtitle("Bumble bee plant buffet CTI trend - weighted, tmin") +
+  theme_minimal()
+
+# species.cti.tmin.plot
+# cti.tmin.plot
+
+species.cti.tmin.wt.plot
+cti.tmin.wt.plot
+```
+## Combine data
+```{r}
+cti.abun.df <- bind_rows(cti.tmn.abun.df %>%
+                           mutate(model = "tmn") %>%
+                           rename(cti = cti_abun_tmn_wt) %>%
+                           mutate(predicted = cti),
+                         cti.tmax.abun.df %>%
+                           mutate(model = "tmax") %>%
+                           rename(cti = cti_abun_tmax_wt) %>%
+                           mutate(predicted = cti),
+                         cti.tmin.abun.df %>%
+                           mutate(model = "tmin") %>%
+                           rename(cti = cti_abun_tmin_wt) %>%
+                           mutate(predicted = cti))
+  
+```
+
+# MODEL
+```{r}
+library(mgcv)
+library(gratia)
+library(sjPlot)
+library(paletteer)
+library(performance)
+
+source("../code/theme_ggplot_heatwave.R")
+```
+
+## CTI
+### Summer mean temperature
+```{r}
+tmn.m1 <- gamm(cti_abun_tmn_wt ~  
+                 s(year, 
+                   bs = "tp",
+                   by = species,
+                   k = 10) +
+                  s(lag10,
+                    bs = "tp",
+                    k = 5) +
+                  species,
+                method = "REML",
+                correlation = corAR1(),
+                # family = Gamma(link = "log"),
+                data = cti.tmn.abun.df %>%
+                  mutate(species = factor(species, ordered = FALSE)) %>%
+                  left_join(temp.anoms.df,
+                            by = "year"))
+
+tmn.m2 <- gamm(cti_abun_tmn_wt ~  
+                  s(year, 
+                    bs = "tp",
+                    by = species,
+                    k = 5) +
+                  s(lag3,
+                    bs = "tp",
+                    # by = species,
+                    k = 5) +
+                  species,
+                method = "REML",
+                correlation = corAR1(),
+                # family = Gamma(link = "log"),
+                data = cti.tmn.abun.df %>%
+                  mutate(species = factor(species, ordered = FALSE)) %>%
+                  left_join(temp.anoms.df,
+                            by = "year"))
+
+# summary(tmn.m1$gam)
+# plot(tmn.m1$gam)
+# gam.check(tmn.m1$gam)
+# check_model(tmn.m1$gam)
+# acf(resid(tmn.m1$gam))
+# acf(resid(tmn.m1$lme, type = "normalized"))
+
+tmn.gam.plot <- plot_model(tmn.m2$gam, 
+                           type = "pred", 
+                           terms = "year")
+tmn.gam.spp.plot <- plot_model(tmn.m2$gam, 
+                               type = "pred", 
+                               terms = c("year", "species"), 
+                               show.data = T)
+tmn.gam.anom.plot <- plot_model(tmn.m2$gam,
+                                 type = "pred",
+                                 terms = "lag3")
+
+tmn.gam.plot
+tmn.gam.spp.plot
+tmn.gam.anom.plot
+
+tmn.gam.plot.df <- tibble(ggplot_build(tmn.gam.plot)$plot$data) 
+tmn.gam.spp.plot.df <- tibble(ggplot_build(tmn.gam.spp.plot)$plot$data)
+tmn.gam.anom.plot.df <- tibble(ggplot_build(tmn.gam.anom.plot)$plot$data) 
+```
+
+### Summer max temperature
+```{r}
+tmax.m1 <- gamm(cti_abun_tmax_wt ~  
+                  s(year, 
+                    bs = "tp",
+                    # by = species,
+                    k = 5) +
+                  s(lag10,
+                    bs = "tp",
+                    by = species,
+                    k = 5) +
+                  species,
+                method = "REML",
+                correlation = corAR1(),
+                # family = Gamma(link = "log"),
+                data = cti.tmax.abun.df %>%
+                  mutate(species = factor(species, ordered = FALSE)) %>%
+                  left_join(temp.anoms.df,
+                            by = "year"))
+
+tmax.m2 <- gamm(cti_abun_tmax_wt ~  
+                  s(year, 
+                    bs = "tp",
+                    by = species,
+                    k = 5) +
+                  s(lag3,
+                    bs = "tp",
+                    # by = species,
+                    k = 5) +
+                  species,
+                method = "REML",
+                correlation = corAR1(),
+                # family = Gamma(link = "log"),
+                data = cti.tmax.abun.df %>%
+                  mutate(species = factor(species, ordered = FALSE)) %>%
+                  left_join(temp.anoms.df,
+                            by = "year"))
+summary(tmax.m2$gam)
+plot_model(tmax.m2$gam, type = "pred", terms = "year")
+plot_model(tmax.m2$gam, type = "pred", terms = c("year", "species"))
+plot_model(tmax.m2$gam, type = "pred", terms = c("lag3"))
+# 
+# summary(tmax.m1$gam)
+# plot(tmax.m1$gam)
+# gam.check(tmax.m1$gam)
+# check_model(tmax.m1$gam)
+# acf(resid(tmax.m1$gam))
+# acf(resid(tmax.m1$lme, type = "normalized"))
+
+tmax.gam.plot <- plot_model(tmax.m2$gam, 
+                           type = "pred", 
+                           terms = "year")
+tmax.gam.spp.plot <- plot_model(tmax.m2$gam, 
+                               type = "pred", 
+                               terms = c("year", "species"), 
+                               show.data = T)
+tmax.gam.anom.plot <- plot_model(tmax.m2$gam,
+                                 show.data = F,
+                                 type = "pred",
+                                 terms = c("lag3"))
+tmax.gam.plot
+tmax.gam.spp.plot
+tmax.gam.anom.plot
+tmax.gam.plot.df <- tibble(ggplot_build(tmax.gam.plot)$plot$data) 
+tmax.gam.spp.plot.df <- tibble(ggplot_build(tmax.gam.spp.plot)$plot$data)
+tmax.gam.anom.plot.df <- tibble(ggplot_build(tmax.gam.anom.plot)$plot$data) 
+```
+
+### Summer min temperature
+```{r}
+tmin.m1 <- gamm(cti_abun_tmin_wt ~  
+                  s(year, 
+                    bs = "tp",
+                    by = species,
+                    k = 10) + 
+                  s(lag10,
+                    bs = "tp",
+                    k = 5) +
+                  species,
+                method = "REML",
+                correlation = corAR1(),
+                # family = Gamma(link = "log"),
+                data = cti.tmin.abun.df %>%
+                  mutate(species = factor(species, ordered = FALSE)) %>%
+                  left_join(temp.anoms.df,
+                            by = "year"))
+
+tmin.m2 <- gamm(cti_abun_tmin_wt ~  
+                  s(year, 
+                    bs = "tp",
+                    by = species,
+                    k = 5) +
+                  s(lag3,
+                    bs = "tp",
+                    # by = species,
+                    k = 5) +
+                  species,
+                method = "REML",
+                correlation = corAR1(),
+                # family = Gamma(link = "log"),
+                data = cti.tmin.abun.df %>%
+                  mutate(species = factor(species, ordered = FALSE)) %>%
+                  left_join(temp.anoms.df,
+                            by = "year"))
+
+# summary(tmin.m1$gam)
+# plot(tmin.m1$gam)
+# gam.check(tmin.m1$gam)
+# check_model(tmin.m1$gam)
+# acf(resid(tmin.m1$gam))
+# pacf(resid(tmin.m1$gam))
+# acf(resid(tmin.m1$lme, type = "normalized"))
+
+tmin.gam.plot <- plot_model(tmin.m2$gam, 
+                           type = "pred", 
+                           terms = "year")
+tmin.gam.spp.plot <- plot_model(tmin.m2$gam, 
+                               type = "pred", 
+                               terms = c("year", "species"), 
+                               show.data = T)
+tmin.gam.anom.plot <- plot_model(tmin.m2$gam,
+                                 type = "pred",
+                                 terms = "lag3")
+
+tmin.gam.plot
+tmin.gam.spp.plot
+tmin.gam.anom.plot
+
+tmin.gam.plot.df <- tibble(ggplot_build(tmin.gam.plot)$plot$data) 
+tmin.gam.spp.plot.df <- tibble(ggplot_build(tmin.gam.spp.plot)$plot$data) 
+tmin.gam.anom.plot.df <- tibble(ggplot_build(tmin.gam.anom.plot)$plot$data) 
+```
+
+### Plots
+#### CTI over time
+```{r}
+cti.plot.df <- bind_rows(tmn.gam.plot.df %>%
+                           mutate(model = "tmn"),
+                         tmax.gam.plot.df %>%
+                           mutate(model = "tmax"),
+                         tmin.gam.plot.df %>%
+                           mutate(model = "tmin"))
+cti.spp.plot.df <- bind_rows(tmn.gam.spp.plot.df %>%
+                               mutate(model = "tmn"),
+                             tmax.gam.spp.plot.df %>%
+                               mutate(model = "tmax"),
+                             tmin.gam.spp.plot.df %>%
+                               mutate(model = "tmin"))
+
+pal <- paletteer::paletteer_c("grDevices::Lajolla", n = 3) 
+pal[1] <- "#E8C066FF"
+pal[2] <- "#8E3440FF"
+cti.plot.gg <- cti.plot.df %>%
+  mutate(model = factor(model,
+                        levels = c("tmin",
+                                   "tmn",
+                                   "tmax"))) %>%
+  ggplot() + 
+  geom_ribbon(mapping = aes(x = x,
+                            ymin = conf.low,
+                            ymax = conf.high,
+                            fill = model),
+              alpha = 0.25) +
+  geom_line(mapping = aes(x = x,
+                          y = predicted,
+                          color = model),
+            linewidth = 1.5) +
+  facet_wrap(~model, scales = "free_y") +
+  scale_fill_manual(values = pal) +
+  scale_color_manual(values = pal) +
+  xlab("Year") +
+  ylab("Predicted CTI (°C)") +
+  ggthemes::theme_fivethirtyeight() +
+  theme(panel.grid.major.x = element_blank(),
+        axis.line.x = element_line(color = "gray20",
+                                    linewidth = 0.5),
+        axis.ticks.x = element_line(color = "gray20",
+                                    linewidth = 0.5),
+         text = element_text(family = "Reddit Mono"),
+        axis.title.y = element_text(family = "Reddit Mono"),
+        axis.title.x = element_text(family = "Reddit Mono"))
+
+cti.spp.plot.gg <- cti.spp.plot.df %>%
+  mutate(model = factor(model,
+                        levels = c("tmin",
+                                   "tmn",
+                                   "tmax"))) %>%
+  filter(model == "tmax") %>%
+  ggplot() + 
+  geom_point(data = cti.abun.df %>%
+               filter(model == "tmax") %>%
+               rename(x = year,
+                      group = species),
+             mapping = aes(x = x,
+                           y = predicted,
+                           color = group),
+             size = 2,
+             alpha = 0.4) +
+  geom_ribbon(mapping = aes(x = x,
+                            ymin = conf.low,
+                            ymax = conf.high,
+                            fill = group),
+              alpha = 0.25) +
+  geom_line(mapping = aes(x = x,
+                          y = predicted,
+                          color = group),
+            linewidth = 1.5) +
+  facet_wrap(~group, scales = "free_y") +
+  scale_y_continuous(n.breaks = 6) +
+  paletteer::scale_color_paletteer_d("khroma::YlOrBr",
+                                     name = "Bumble bee species") +
+  paletteer::scale_fill_paletteer_d("khroma::YlOrBr",
+                                    name = "Bumble bee species") +
+  xlab("Year") +
+  ylab("Predicted CTI (°C)") +
+  ggthemes::theme_fivethirtyeight() +
+  theme(panel.grid.major.x = element_blank(),
+        axis.line.x = element_line(color = "gray20",
+                                    linewidth = 0.5),
+        axis.ticks.x = element_line(color = "gray20",
+                                    linewidth = 0.5),
+        text = element_text(family = "Reddit Mono"),
+        axis.title.y = element_text(family = "Reddit Mono"),
+        axis.title.x = element_text(family = "Reddit Mono"))
+
+cti.plot.gg
+cti.spp.plot.gg
+
+ggsave("../model_plots/cti_trends.pdf",
+       cti.plot.gg,
+       device = cairo_pdf,
+       height = 3,
+       width = 7)
+ggsave("../model_plots/cti_tmax_spp.pdf",
+       cti.spp.plot.gg,
+       device = cairo_pdf,
+       height = 6,
+       width = 8)
+```
+
+#### Temperature effect
+```{r}
+tmax.gam.anom.plot.gg <- tmax.gam.anom.plot.df %>%
+  ggplot() +
+  geom_ribbon(mapping = aes(x = x,
+                            ymin = conf.low,
+                            ymax = conf.high),
+              fill = "#1D0B14FF",
+              alpha = 0.25) +
+  geom_line(mapping = aes(x = x,
+                          y = predicted),
+            fill = "#1D0B14FF",
+            linewidth = 1.5) +
+  # facet_wrap(~ model, scales = "free_y") +
+  # scale_fill_manual(values = pal) +
+  # scale_color_manual(values = pal) +
+  xlab("10-year average temperature anomaly (°C)") +
+  ylab("Predicted CTI (°C)") +
+  ggthemes::theme_fivethirtyeight() +
+  theme(panel.grid.major.x = element_blank(),
+        axis.line.x = element_line(color = "gray20",
+                                    linewidth = 0.5),
+        axis.ticks.x = element_line(color = "gray20",
+                                    linewidth = 0.5),
+        text = element_text(family = "Reddit Mono"),
+        axis.title.y = element_text(family = "Reddit Mono"),
+        axis.title.x = element_text(family = "Reddit Mono"))
+
+
+tmax.gam.anom.plot.gg
+
+ggsave("../model_plots/temp_anom_effect.pdf",
+       tmax.gam.anom.plot.gg,
+       device = cairo_pdf,
+       height = 2.5,
+       width = 3)
+```
+
+#### CTI over meterological variables
+```{r}
+
+```
+
+
+```{r}
+cti.abun.df %>% 
+  filter(year >= 2014) %>%
+  filter(model == "tmax") %>%
+  ggplot() +
+  geom_point(mapping = aes(x = year,
+                            y = cti,
+                            color = species),
+             
+              alpha = 0.5) +
+  geom_smooth(mapping = aes(x = year,
+                            y = cti,
+                            color = species,
+                            fill = species),
+              alpha = 0.1,
+              method = "glm") +
+  ggtitle("Bumble bee plant buffet CTI trend - raw") +
+  ylab("Abundance weighted CTI (°C)") +
+  xlab("Year") +
+  paletteer::scale_color_paletteer_d("khroma::YlOrBr") +
+  paletteer::scale_fill_paletteer_d("khroma::YlOrBr") +
+  facet_wrap(~species, scales = "free_y") +
+  theme_538() +
+  theme(panel.grid.major.x = element_blank(),
+        axis.line.x = element_line(color = "gray20",
+                                    linewidth = 0.5),
+        axis.ticks.x = element_line(color = "gray20",
+                                    linewidth = 0.5),
+        text = element_text(family = "Reddit Mono"))
+
+cti.spp.plot.df %>%
+  mutate(model = factor(model,
+                        levels = c("tmin",
+                                   "tmn",
+                                   "tmax"))) %>%
+  filter(model == "tmax") %>%
+  ggplot() + 
+  geom_point(data = cti.abun.df %>%
+               filter(model == "tmax") %>%
+               rename(x = year,
+                      group = species),
+             mapping = aes(x = x,
+                           y = predicted,
+                           color = group),
+             size = 2,
+             alpha = 0.4) +
+  geom_ribbon(mapping = aes(x = x,
+                            ymin = conf.low,
+                            ymax = conf.high,
+                            fill = group),
+              alpha = 0.25) +
+  geom_line(mapping = aes(x = x,
+                          y = predicted,
+                          color = group),
+            linewidth = 1.5) +
+  facet_wrap(~group, scales = "free_y") +
+  scale_y_continuous(n.breaks = 6) +
+  scale_x_continuous(limits = c(2010, 2020)) +
+  paletteer::scale_color_paletteer_d("khroma::YlOrBr",
+                                     name = "Bumble bee species") +
+  paletteer::scale_fill_paletteer_d("khroma::YlOrBr",
+                                    name = "Bumble bee species") +
+  xlab("Year") +
+  ylab("Predicted CTI (°C)") +
+  ggthemes::theme_fivethirtyeight() +
+  theme(panel.grid.major.x = element_blank(),
+        axis.line.x = element_line(color = "gray20",
+                                    linewidth = 0.5),
+        axis.ticks.x = element_line(color = "gray20",
+                                    linewidth = 0.5),
+        text = element_text(family = "Reddit Mono"),
+        axis.title.y = element_text(family = "Reddit Mono"))
+```
+
+### Extract CTI trend slope
+```{r}
+tmax.m1.deriv.df <- gratia::derivatives(tmax.m1) %>%
+  filter(year >= 2015) %>%
+  summarise(mean_deriv = mean(.derivative, na.rm = TRUE),
+            .by = species)
+tmin.m1.deriv.df <- gratia::derivatives(tmin.m1) %>%
+  filter(year >= 2015) %>%
+  summarise(mean_deriv = mean(.derivative, na.rm = TRUE),
+            .by = species)
+tmn.m1.deriv.df <- gratia::derivatives(tmn.m1) %>%
+  filter(year >= 2015) %>%
+  summarise(mean_deriv = mean(.derivative, na.rm = TRUE),
+            .by = species)
+```
+
+## CTI x bumble population variability
+```{r}
+bmbl.pop.df <- read_csv("../data/rmbl.bmbl.buffet.bee.pop.vars.20240408.csv") %>%
+  clean_names()
+
+test <- bmbl.pop.df %>%
+  # filter(caste == "w") %>%
+  left_join(tmax.m1.deriv.df,
+            by = "species")
+
+test %>%
+  # summarise(across(c(bee_n_cv, bee_log_n_mean, bee_log_n_var, mean_deriv),
+  #                 ~ mean(.x, na.rm = T)),
+  #                 # ~ sd(.x, na.rm = T))),
+  #           .by = "species") %>%
+  pivot_longer(cols = bee_n_cv:bee_log_n_var,
+               names_to = "population_variable",
+               values_to = "value") %>%
+  ggplot() +
+  geom_jitter(mapping = aes(x = mean_deriv,
+                           y = value,
+                           color = site),
+              width = 0.005,
+              size = 2) +
+  geom_smooth(mapping = aes(x = mean_deriv,
+                           y = value,
+                           color = site,
+                           fill = site
+                           ),
+              alpha = 0.1,
+              method = "glm") +
+  ylab("Variation in bumble\nbee population") +
+  xlab("Rate of change in buffet CTI") +
+  facet_wrap(~ population_variable * caste, scales = "free_y") +
+  ggthemes::theme_fivethirtyeight() +
+  scale_color_paletteer_d(palette = "PNWColors::Shuksan") +
+  scale_fill_paletteer_d(palette = "PNWColors::Shuksan") +
+  theme(panel.grid.major.x = element_blank(),
+        axis.line.x = element_line(color = "gray20",
+                                    linewidth = 0.5),
+        axis.ticks.x = element_line(color = "gray20",
+                                    linewidth = 0.5),
+        text = element_text(family = "Reddit Mono"),
+        axis.title.y = element_text(family = "Reddit Mono"),
+        axis.title.x = element_text(family = "Reddit Mono"))
+
+library(glmmTMB)
+test.m1 <- glmmTMB(bee_log_n_var ~ mean_deriv * caste + (1 | site),
+                   data = test,
+                   family = Gamma(link = "log"),
+                   na.action = na.omit)
+test.m2 <- glmmTMB(bee_log_n_mean ~ mean_deriv * caste + (1 | site),
+                   data = test,
+                   family = gaussian(),
+                   na.action = na.omit)
+test.m3 <- glmmTMB(bee_n_cv ~ mean_deriv * caste + (1 | site),
+                   data = test,
+                   family = gaussian(),
+                   na.action = na.omit)
+
+summary(test.m1)
+summary(test.m2)
+summary(test.m3)
+
+plot_model(test.m1, type = "pred", terms = c("mean_deriv", "caste")) +
+  ylab("Variation in bumble\nbee population") +
+  xlab("Rate of change in buffet CTI") +
+  ggthemes::theme_fivethirtyeight() +
+  theme(axis.title.y = element_text(family = "Reddit Mono"),
+        axis.title.x = element_text(family = "Reddit Mono"))
+plot_model(test.m2, type = "pred", terms = c("mean_deriv", "caste")) +
+  ylab("Variation in bumble\nbee population") +
+  xlab("Rate of change in buffet CTI") +
+  ggthemes::theme_fivethirtyeight() +
+  theme(axis.title.y = element_text(family = "Reddit Mono"),
+        axis.title.x = element_text(family = "Reddit Mono"))
+plot_model(test.m3, type = "pred", terms = c("mean_deriv", "caste")) +
+  ylab("Variation in bumble\nbee population") +
+  xlab("Rate of change in buffet CTI") +
+  ggthemes::theme_fivethirtyeight() +
+  theme(axis.title.y = element_text(family = "Reddit Mono"),
+        axis.title.x = element_text(family = "Reddit Mono"))
+```
+
+
+## CTI x Bee abundance
+```{r}
+# STI by Summer mean max temperature
+sti.tmax.df <- terra::extract(hist.tmax.raster, 
+                              gbif.occ.nwfm.sf %>% 
+                                filter(month %in% c(6, 7, 8)),
+                              df = TRUE) %>%
+  dplyr::select(row = ID, tmax = mean) %>%
+  bind_cols(gbif.occ.nwfm.sf %>%
+              filter(month %in% c(6, 7, 8)) %>%
+              st_drop_geometry()) %>%
+  group_by(species) %>%
+  summarise(sti = mean(tmax, na.rm = TRUE),
+            sti_sd = sd(tmax, na.rm = TRUE),
+            n_records = n()) %>%
+  mutate(sti_metric = "tmax",
+         months = "6, 7, 8")
+
+sti.wolfii.tmax.df <- sti.tmax.df %>%
+  filter(species == "Salix wolfii")
+sti.tmax.df <- sti.tmax.df %>%
+  filter(!str_detect(species, "Salix")) %>%
+  bind_rows(sti.wolfii.tmax.df) %>%
+  mutate(sti_mn = mean(sti, na.rm = T),
+         cool_warm = case_when(sti >= sti_mn ~ "warm_adapted",
+                               sti < sti_mn ~ "cool_adapted"))
+
+# Calculate CTI
+cti.tmax.bysite.t.df <- flw.df %>%
+  left_join(sti.tmax.df %>%
+              dplyr::select(-n_records),
+            by = c("plant_species" = "species")) %>%
+  # filter(!is.na(sti)) %>%
+  rename(bombus_species = species)
+
+cti.tmax.abun.bysite.df <- cti.tmax.bysite.t.df %>%
+  group_by(year, site, bombus_species, plant_species, sti) %>%
+  summarise(spp.abun.wt = sum(flwr_count_weight)) %>%
+  group_by(year, site, bombus_species) %>%
+  summarise(cti_num_wt = sum((spp.abun.wt * sti), na.rm = TRUE),
+            cti_den_wt = sum(spp.abun.wt, na.rm = TRUE),
+            cti_abun_tmax_wt = cti_num_wt / cti_den_wt) %>%
+  filter(!is.na(bombus_species))
+
+
+bee.data.w.df <- bee.data %>%
+  filter(caste == "w") %>%
+  select(site, site.code, year, genus, species, no.bees) %>%
+  mutate(bombus_species = paste(genus, species)) %>%
+  summarise(bee_abundance = n(),
+            .by = c(site, year, bombus_species))
+
+bee.data.w.insul.df <- bee.data %>%
+  filter(caste == "q") %>%
+  select(site, site.code, year, genus, species, no.bees) %>%
+  mutate(bombus_species = paste(genus, species)) %>%
+  filter(bombus_species == "Bombus insularis") %>%
+  summarise(bee_abundance = n(),
+            .by = c(site, year, bombus_species))
+
+bee.data.wm.df <- bee.data %>%
+  filter(caste %in% c("w", "m")) %>%
+  select(site, site.code, year, genus, species, no.bees) %>%
+  mutate(bombus_species = paste(genus, species)) %>%
+  summarise(bee_abundance = n(),
+            .by = c(site, year, bombus_species))
+
+cti.tmax.abun.bysite.df
+bee.data.df
+
+cti.by.abun.df <- cti.tmax.abun.bysite.df %>%
+  ungroup() %>%
+  mutate(bombus_species = paste("Bombus", bombus_species, sep = " ")) %>%
+  left_join(bee.data.w.df %>% ungroup(),
+            by = c("year" = "year",
+                   "bombus_species" = "bombus_species",
+                   "site" = "site")) %>%
+  mutate(bee_abundance = replace_na(bee_abundance, 0))
+
+cti.by.abun.insul.df <- cti.tmax.abun.bysite.df %>%
+  ungroup() %>%
+  mutate(bombus_species = paste("Bombus", bombus_species, sep = " ")) %>%
+  filter(bombus_species == "Bombus insularis") %>%
+  left_join(bee.data.w.insul.df %>% ungroup(),
+            by = c("year" = "year",
+                   "bombus_species" = "bombus_species",
+                   "site" = "site")) %>%
+  mutate(bee_abundance = replace_na(bee_abundance, 0))
+```
+
+### Initial visualization
+```{r}
+plot1 <- cti.by.abun.df %>%
+  filter(bombus_species != "Bombus insularis") %>%
+  ggplot(mapping = aes(x = cti_abun_tmax_wt,
+                       y = bee_abundance)) +
+  geom_point(color = "black",
+             alpha = 0.25,
+             size = 2.5) +
+  geom_smooth(method = "gam",
+              formula = y ~ s(x, k = 6)) +
+  geom_smooth(data = cti.by.abun.df %>%
+                filter(cti_abun_tmax_wt >= 15),
+              color = "tomato",
+              fill = "tomato",
+              method = "gam",
+              formula = y ~ s(x, k = 6)) +
+  # facet_wrap(~ bombus_species, scales = "free") +
+  xlab("Plant buffet CTI (°C)") +
+  ylab("Bumble bee abundance") +
+  ggthemes::theme_fivethirtyeight() +
+  theme(panel.grid.major.x = element_blank(),
+        axis.line.x = element_line(color = "gray20",
+                                   linewidth = 0.5),
+        axis.ticks.x = element_line(color = "gray20",
+                                    linewidth = 0.5),
+        text = element_text(family = "Reddit Mono"),
+        axis.title.y = element_text(family = "Reddit Mono"),
+        axis.title.x = element_text(family = "Reddit Mono"))
+
+plot2 <- cti.by.abun.df %>%
+  filter(bombus_species != "Bombus insularis") %>%
+  ggplot(mapping = aes(x = cti_abun_tmax_wt,
+                       y = bee_abundance)) +
+  geom_point(mapping = aes(fill = bombus_species),
+             color = "black",
+             shape = 21,
+             alpha = 0.25,
+             size = 2.5) +
+  geom_smooth(mapping = aes(color = bombus_species,
+                            fill = bombus_species),
+              method = "loess") +
+              # formula = y ~ s(x, k = 8)) +
+  facet_wrap(~ bombus_species, scales = "free") +
+  xlab("Plant buffet CTI (°C)") +
+  ylab("Bumble bee abundance") +
+  paletteer::scale_color_paletteer_d("khroma::YlOrBr",
+                                     name = "Bumble bee species") +
+  paletteer::scale_fill_paletteer_d("khroma::YlOrBr",
+                                    name = "Bumble bee species") +
+  ggthemes::theme_fivethirtyeight() +
+  theme(panel.grid.major.x = element_blank(),
+        axis.line.x = element_line(color = "gray20",
+                                   linewidth = 0.5),
+        axis.ticks.x = element_line(color = "gray20",
+                                    linewidth = 0.5),
+        text = element_text(family = "Reddit Mono"),
+        axis.title.y = element_text(family = "Reddit Mono"),
+        axis.title.x = element_text(family = "Reddit Mono"))
+
+plot1
+plot2
+
+ggsave("../model_plots/cti_tmax_abun_spp.pdf",
+       plot2,
+       # device = cairo_pdf,
+       height = 6,
+       width = 8)
+```
+
+
+### Model
+#### GLMM
+```{r}
+library(glmmTMB)
+library(mgcv)
+
+species <- cti.by.abun.df %>%
+  distinct(bombus_species) %>%
+  filter(bombus_species != "Bombus insularis") %>%
+  pull(bombus_species)
+
+model.plot.df.list <- list()
+for(i in 1:length(species)) {
+  m1 <- glmmTMB(bee_abundance ~ cti_abun_tmax_wt + 
+                  I(cti_abun_tmax_wt^2) +
+                  # year +
+                  (1 | site),
+                # weights = bee_abundance,
+                data = cti.by.abun.df %>%
+                  filter(bombus_species == species[[i]],
+                         !is.na(site)) %>%
+                  mutate(site = factor(site, ordered = FALSE),
+                         year = factor(year, ordered = FALSE)),
+                family = poisson(),
+                na.action = na.omit)
+  # print(summary(m1))
+  # print(check_model(m1))
+  model.plot <- plot_model(m1, 
+                           type = "pred", 
+                           terms = "cti_abun_tmax_wt[all]",
+                           jitter = TRUE,
+                           show.data = T) +
+    labs(title = species[[i]])
+  model.plot.df <- tibble(ggplot_build(model.plot)$plot$data) 
+  model.plot.df.list[[i]] <- model.plot.df %>%
+    mutate(bombus_species = species[[i]])
+}
+
+m1.insul <- glmmTMB(bee_abundance ~ cti_abun_tmax_wt + 
+                      I(cti_abun_tmax_wt^2) +
+                      # year +
+                      (1 | site),
+                    # weights = bee_abundance,
+                    data = cti.by.abun.insul.df %>%
+                             filter(!is.na(site)) %>%
+                      mutate(site = factor(site, ordered = FALSE),
+                             year = factor(year, ordered = FALSE)),
+                    family = poisson(),
+                    na.action = na.omit)
+model.insul.plot <- plot_model(m1.insul, 
+                               type = "pred", 
+                               terms = "cti_abun_tmax_wt[all]",
+                               jitter = TRUE,
+                               show.data = T) +
+  labs(title = species[[i]])
+model.plot.insul.df <- tibble(ggplot_build(model.insul.plot)$plot$data) %>%
+  mutate(bombus_species = "Bombus insularis")
+
+model.plot.list.df <- bind_rows(model.plot.df.list) %>%
+  bind_rows(model.plot.insul.df)
+```
+
+##### Plots
+```{r}
+abun.cti.plot.gg <- model.plot.list.df %>%
+  mutate(maxima = max(predicted), .by = bombus_species,
+         maxima.x = case_when(predicted == maxima ~ x)) %>%
+  ggplot() + 
+  geom_point(data = cti.by.abun.df %>%
+               filter(bombus_species != "Bombus insularis") %>%
+               bind_rows(cti.by.abun.insul.df) %>%
+               rename(x = cti_abun_tmax_wt,
+                      predicted = bee_abundance) %>%
+               mutate(year = factor(year)),
+             mapping = aes(x = x,
+                           y = predicted,
+                           color = year,
+                           fill = year,
+                           shape = site),
+             # color = "black",
+             # shape = 21,
+             size = 2,
+             alpha = 1) +
+  geom_ribbon(mapping = aes(x = x,
+                            ymin = conf.low,
+                            ymax = conf.high
+                            # fill = bombus_species
+                            ),
+              alpha = 0.25) +
+  geom_line(mapping = aes(x = x,
+                          y = predicted
+                          # color = bombus_species
+                          ),
+            linewidth = 1.5) +
+  geom_vline(mapping = aes(xintercept = maxima.x),
+               color = "tomato") +
+  facet_wrap(~ bombus_species, scales = "free") +
+  scale_y_continuous(n.breaks = 6) +
+  # paletteer::scale_color_paletteer_d("khroma::YlOrBr",
+  #                                    name = "Bumble bee species") +
+  # paletteer::scale_fill_paletteer_d("khroma::YlOrBr",
+  #                                   name = "Bumble bee species") +
+  xlab("Plant buffet CTI (°C)") +
+  ylab("Bumble bee abundance") +
+  ggthemes::theme_fivethirtyeight() +
+  theme(panel.grid.major.x = element_blank(),
+        axis.line.x = element_line(color = "gray20",
+                                    linewidth = 0.5),
+        axis.ticks.x = element_line(color = "gray20",
+                                    linewidth = 0.5),
+        text = element_text(family = "Reddit Mono"),
+        axis.title.y = element_text(family = "Reddit Mono"),
+        axis.title.x = element_text(family = "Reddit Mono"))
+
+abun.cti.plot.gg
+
+ggsave("../model_plots/cti_tmax_abun_spp.pdf",
+       abun.cti.plot.gg,
+       device = cairo_pdf,
+       height = 6,
+       width = 8)
+```
+
+##### When optima reached
+```{r}
+cti.spp.plot.gg <- cti.spp.plot.df %>%
+  mutate(bombus_species = paste0("Bombus ", group)) %>%
+  mutate(model = factor(model,
+                        levels = c("tmin",
+                                   "tmn",
+                                   "tmax"))) %>%
+  filter(model == "tmax") %>%
+  ggplot() + 
+  geom_point(data = cti.abun.df %>%
+               filter(model == "tmax") %>%
+               mutate(bombus_species = paste0("Bombus ", species)) %>%
+               rename(x = year),
+             mapping = aes(x = x,
+                           y = predicted,
+                           fill = bombus_species),
+             color = "black", 
+             shape = 21,
+             size = 2,
+             alpha = 0.4) +
+  geom_ribbon(mapping = aes(x = x,
+                            ymin = conf.low,
+                            ymax = conf.high,
+                            fill = bombus_species),
+              alpha = 0.25) +
+  geom_line(mapping = aes(x = x,
+                          y = predicted,
+                          color = bombus_species),
+            linewidth = 1.5) +
+  geom_hline(data = model.plot.list.df %>%
+               mutate(maxima = max(predicted), .by = bombus_species,
+                      maxima.x = case_when(predicted == maxima ~ x)) %>%
+               select(bombus_species, predicted = maxima.x) %>%
+               filter(!is.na(predicted)),
+             mapping = aes(yintercept = predicted,
+                           group = bombus_species),
+             color = "tomato") +
+  facet_wrap(~ bombus_species, scales = "free_y") +
+  scale_y_continuous(n.breaks = 6) +
+  paletteer::scale_color_paletteer_d("khroma::YlOrBr",
+                                     name = "Bumble bee species") +
+  paletteer::scale_fill_paletteer_d("khroma::YlOrBr",
+                                    name = "Bumble bee species") +
+  xlab("Year") +
+  ylab("Predicted CTI (°C)") +
+  ggthemes::theme_fivethirtyeight() +
+  theme(panel.grid.major.x = element_blank(),
+        axis.line.x = element_line(color = "gray20",
+                                   linewidth = 0.5),
+        axis.ticks.x = element_line(color = "gray20",
+                                    linewidth = 0.5),
+        text = element_text(family = "Reddit Mono"),
+        axis.title.y = element_text(family = "Reddit Mono"))
+
+cti.spp.plot.gg
+model.plot.list.df %>%
+               mutate(maxima = max(predicted), .by = bombus_species,
+                      maxima.x = case_when(predicted == maxima ~ x)) %>%
+               select(bombus_species, predicted = maxima.x) %>%
+               filter(!is.na(predicted))
+```
+
+
+#### GAM
+```{r}
+m2 <- mgcv::gam(bee_abundance ~ 
+            s(cti_abun_tmax_wt,
+              by = bombus_species,
+              bs = "tp",
+              k = 8) +
+            # s(site,
+            #   bs = "re") +
+            # s(year,
+            #   bs = "re") +
+          bombus_species,
+          family = nb(),
+          method = "REML",
+          data = cti.by.abun.df %>%
+            filter(bombus_species != "Bombus insularis") %>%
+            mutate(bombus_species = factor(bombus_species, ordered = FALSE),
+                   site = factor(site, ordered = FALSE),
+                   year = factor(year, ordered = FALSE)) %>%
+            filter(cti_abun_tmax_wt >= 10))
+
+
+test.plot <- plot_model(m2, type = "pred", terms = c("cti_abun_tmax_wt", "bombus_species"))
+test.plot.df <- tibble(ggplot_build(test.plot)$plot$data) 
+
+test.plot.df %>%
+  # mutate(model = factor(model,
+  #                       levels = c("tmin",
+  #                                  "tmn",
+  #                                  "tmax"))) %>%
+  # filter(model == "tmax") %>%
+  ggplot() + 
+  geom_point(data = cti.by.abun.df %>%
+               # filter(model == "tmax") %>%
+               rename(x = cti_abun_tmax_wt,
+                      group = bombus_species,
+                      predicted = bee_abundance),
+             mapping = aes(x = x,
+                           y = predicted,
+                           color = group),
+             size = 2,
+             alpha = 0.4) +
+  # geom_ribbon(mapping = aes(x = x,
+  #                           ymin = conf.low,
+  #                           ymax = conf.high,
+  #                           fill = group),
+  #             alpha = 0.25) +
+  geom_line(mapping = aes(x = x,
+                          y = predicted,
+                          color = group),
+            linewidth = 1.5) +
+  facet_wrap(~ group, scales = "free") +
+  scale_y_continuous(n.breaks = 6) +
+  paletteer::scale_color_paletteer_d("khroma::YlOrBr",
+                                     name = "Bumble bee species") +
+  paletteer::scale_fill_paletteer_d("khroma::YlOrBr",
+                                    name = "Bumble bee species") +
+  xlab("Year") +
+  ylab("Predicted CTI (°C)") +
+  ggthemes::theme_fivethirtyeight() +
+  theme(panel.grid.major.x = element_blank(),
+        axis.line.x = element_line(color = "gray20",
+                                    linewidth = 0.5),
+        axis.ticks.x = element_line(color = "gray20",
+                                    linewidth = 0.5),
+        text = element_text(family = "Reddit Mono"),
+        axis.title.y = element_text(family = "Reddit Mono"))
+
+
+m2 <- mgcv::gam(bee_abundance ~ 
+            s(cti_abun_tmax_wt,
+              # by = bombus_species,
+              bs = "tp",
+              k = 5) +
+            # s(site,
+            #   bs = "re") +
+            s(year,
+              bs = "re"),
+          # bombus_species,
+          family = nb(),
+          method = "REML",
+          data = cti.by.abun.df %>%
+            filter(bombus_species == "Bombus flavifrons") %>%
+            mutate(bombus_species = factor(bombus_species, ordered = FALSE),
+                   site = factor(site, ordered = FALSE),
+                   year = factor(year, ordered = FALSE)) %>%
+            filter(cti_abun_tmax_wt >= 15))
+
+
+plot_model(m2, type = "pred", terms = c("cti_abun_tmax_wt"))
+
+species
+
+plot_model(insu.m1, 
+           type = "pred", 
+           terms = "cti_abun_wt[all]",
+           ci.lvl = 0.95,
+           jitter = F,
+           show.data = T)
+```
+
