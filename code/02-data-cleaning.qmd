@@ -1,0 +1,34 @@
+---
+title: "RMBL BMBL: exploring the indirect consequences of a warming climate on bumble bees"
+subtitle: "Data cleaning and wrangling"
+date: "`r format(Sys.time(), '%B %d, %Y')`"
+output: html_notebook
+---
+
+**Name:** Jeremy Hemberger
+**Email:** j.a.hemberg@gmail.com
+**Institution:** University of Minnesota | Department of Entomology
+
+# 📦 LOAD PACKAGES
+```{r}
+#| label: packages
+
+library(terra)
+library(sf)
+# library(qgisprocess)
+# qgis_configure()
+library(rgbif)
+library(RcppRoll)
+library(janitor)
+library(foreach)
+library(tidyverse)
+```
+
+# 📦 SOURCE DEPENDENCIES
+```{r}
+#| label: dependencies
+#| echo: false
+#| messages: false
+
+source(file = "scripts/01-data-import.r")
+```
