@@ -152,7 +152,13 @@ climatena.df <- read_csv(climatena.files, id = "file_source") %>%
   clean_names() %>%
   mutate(ssp = str_extract(file_source, "(?<=_)ssp\\d+(?=_)"))
 
-snow.ratio.df <- read_csv("../data/climate-data/snow-ratio_boulder.csv") %>%
+# snow.ratio.df <- read_csv("../data/climate-data/snow-ratio_boulder-all.csv") %>%
+#   clean_names() %>%
+#   mutate(low_temp_c = ((low_temp_f - 32) * 5 / 9))
+
+snow.ratio.mn.df <- read_csv(
+  "../data/climate-data/snow-ratio_boulder-mean.csv"
+) %>%
   clean_names() %>%
   mutate(low_temp_c = ((low_temp_f - 32) * 5 / 9))
 
