@@ -32,3 +32,48 @@ library(tidyverse)
 
 source(file = "scripts/01-data-import.r")
 ```
+
+# 🌡 STI/CTI CALCULATIONS
+## STI
+### Summer mean temperature
+```{r}
+sti.tmn.df <- terra::extract(
+  hist.tmn.raster,
+  gbif.occ.nwfm.sf %>%
+    filter(month %in% c(6, 7, 8)),
+  df = TRUE
+) %>%
+  dplyr::select(row = ID, tmn = mean) %>%
+  bind_cols(
+    gbif.occ.nwfm.sf %>%
+      filter(month %in% c(6, 7, 8)) %>%
+      st_drop_geometry()
+  ) %>%
+  group_by(species) %>%
+  summarise(
+    sti = mean(tmn, na.rm = TRUE),
+    sti_sd = sd(tmn, na.rm = TRUE),
+    n_records = n()
+  ) %>%
+  mutate(sti_metric = "tmean", months = "6, 7, 8")
+
+sti.wolfii.tmn.df <- sti.tmn.df %>%
+  filter(species == "Salix wolfii")
+sti.tmn.df <- sti.tmn.df %>%
+  filter(!str_detect(species, "Salix")) %>%
+  bind_rows(sti.wolfii.tmn.df) %>%
+  mutate(
+    sti_mn = mean(sti, na.rm = T),
+    cool_warm = case_when(
+      sti >= sti_mn ~ "warm_adapted",
+      sti < sti_mn ~ "cool_adapted"
+    )
+  )
+```
+
+### Summer max temperature
+
+
+### Summer min temperature
+
+
